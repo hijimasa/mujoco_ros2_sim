@@ -46,6 +46,17 @@ struct Look
 // fovy degrees. No points: the origin from 6 m.
 Look lookAtAll(const std::vector<std::array<double, 3>> &points, double fovy_deg);
 
+// The free camera that stands at "eye" and looks at "at" (both in the world [m]): the point
+// looked at, the distance to it, and the direction looked along as MuJoCo's free camera has
+// it [degrees] (azimuth 0 looks along +x, 90 along +y; elevation -90 looks straight down).
+// The two at one place: at "at" from 1 m, level, along +x.
+struct LookFrom
+{
+  std::array<double, 3> at{0.0, 0.0, 0.0};
+  double distance{1.0}, azimuth{0.0}, elevation{0.0};
+};
+LookFrom lookFrom(const std::array<double, 3> &eye, const std::array<double, 3> &at);
+
 // The name of a picture of the window taken at this time of the wall clock (local time).
 std::string pictureName(long long seconds_since_epoch, int number, const std::string &extension);
 

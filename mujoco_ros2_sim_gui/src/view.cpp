@@ -86,6 +86,23 @@ Look lookAtAll(const std::vector<std::array<double, 3>> &points, double fovy_deg
   return look;
 }
 
+LookFrom lookFrom(const std::array<double, 3> &eye, const std::array<double, 3> &at)
+{
+  LookFrom look;
+  look.at = at;
+  const double dx = at[0] - eye[0], dy = at[1] - eye[1], dz = at[2] - eye[2];
+  const double distance = std::hypot(dx, dy, dz);
+  if (distance < 1e-9)
+  {
+    return look;
+  }
+  const double degrees = 180.0 / 3.14159265358979323846;
+  look.distance  = distance;
+  look.elevation = std::asin(std::clamp(dz / distance, -1.0, 1.0)) * degrees;
+  look.azimuth   = std::hypot(dx, dy) < 1e-9 ? 0.0 : std::atan2(dy, dx) * degrees;
+  return look;
+}
+
 std::string pictureName(long long seconds_since_epoch, int number, const std::string &extension)
 {
   const std::time_t t = static_cast<std::time_t>(seconds_since_epoch);

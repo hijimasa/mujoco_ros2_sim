@@ -57,6 +57,25 @@ TEST(Look, everythingInThePicture)
   EXPECT_NEAR(lookAtAll({{3.0, -2.0, 0.0}}, 45.0).distance, 1.0 / std::sin(half), 1e-9);
 }
 
+TEST(Look, fromAPlaceAtAPoint)
+{
+  using mujoco_ros2_sim_gui::lookFrom;
+  // From 3 m behind and 4 m above, forward and down.
+  const auto down = lookFrom({-3.0, 0.0, 4.0}, {0.0, 0.0, 0.0});
+  EXPECT_NEAR(down.distance, 5.0, 1e-9);
+  EXPECT_NEAR(down.azimuth, 0.0, 1e-9);
+  EXPECT_NEAR(down.elevation, -std::asin(0.8) * 180.0 / M_PI, 1e-9);
+  // From the right of a point 1 m up, level, looking along +y.
+  const auto level = lookFrom({2.0, -6.0, 1.0}, {2.0, 0.0, 1.0});
+  EXPECT_NEAR(level.distance, 6.0, 1e-9);
+  EXPECT_NEAR(level.azimuth, 90.0, 1e-9);
+  EXPECT_NEAR(level.elevation, 0.0, 1e-9);
+  EXPECT_EQ(level.at[0], 2.0);
+  // Straight down, and nowhere at all: no direction to turn to, none taken.
+  EXPECT_NEAR(lookFrom({0.0, 0.0, 9.0}, {0.0, 0.0, 0.0}).elevation, -90.0, 1e-9);
+  EXPECT_NEAR(lookFrom({1.0, 1.0, 1.0}, {1.0, 1.0, 1.0}).distance, 1.0, 1e-9);
+}
+
 TEST(Picture, nameSortsByTime)
 {
   const std::string a = pictureName(1798570000, 1, "png"), b = pictureName(1798570001, 2, "png");

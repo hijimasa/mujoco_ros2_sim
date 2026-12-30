@@ -10,6 +10,13 @@
 //                window sets it to false and leaves the simulation going.
 //   gui_width, gui_height   the window's size when it opens [pixels]
 //   gui_picture  set to a path while the node runs: the next frame is saved there (PNG)
+//   gui_camera   where the view starts: [eye x, y, z, looked-at x, y, z] in the world [m].
+//                Empty (the default): the origin from 6 m, and the first robot brought into
+//                the picture. It can be set while the node runs.
+//   gui_record_dir, gui_record_fps   a directory set while the window is open: the frames
+//                are saved there as frame_000000.png ..., one for every 1 / gui_record_fps
+//                of simulated time at the most (default 30), with frames.ffconcat that tells
+//                how long each stood (ffmpeg -f concat -i frames.ffconcat ...). "" stops.
 //
 // Play, pause, step and reset go through the node's own services, as any other client's do,
 // and the state on the status line is what /get_simulation_state says (asked five times a
@@ -77,6 +84,9 @@ public:
     width_  = static_cast<int>(node.declare_parameter<int>("gui_width", 1280));
     height_ = static_cast<int>(node.declare_parameter<int>("gui_height", 720));
     node.declare_parameter<std::string>("gui_picture", "");
+    setCamera(node.declare_parameter<std::vector<double>>("gui_camera", std::vector<double>()));
+    record_fps_ = node.declare_parameter<double>("gui_record_fps", 30.0);
+    record_dir_ = node.declare_parameter<std::string>("gui_record_dir", "");
     state_client_ = node.create_client<SetSimulationState>("/set_simulation_state");
     get_client_   = node.create_client<GetSimulationState>("/get_simulation_state");
     reset_client_ = node.create_client<ResetSimulation>("/reset_simulation");
@@ -92,6 +102,25 @@ public:
         {
           std::lock_guard<std::mutex> own(own_lock_);
           picture_path_ = p.as_string();
+        }
+        else if (p.get_name() == "gui_camera" && p.get_type() == rclcpp::ParameterType::PARAMETER_DOUBLE_ARRAY)
+        {
+          if (!setCamera(p.as_double_array()))
+          {
+            rcl_interfaces::msg::SetParametersResult refused;
+            refused.successful = false;
+            refused.reason     = "gui_camera takes six numbers: eye x, y, z and looked-at x, y, z (or none)";
+            return refused;
+          }
+        }
+        else if (p.get_name() == "gui_record_dir" && p.get_type() == rclcpp::ParameterType::PARAMETER_STRING)
+        {
+          std::lock_guard<std::mutex> own(own_lock_);
+          record_dir_ = p.as_string();
+        }
+        else if (p.get_name() == "gui_record_fps" && p.get_type() == rclcpp::ParameterType::PARAMETER_DOUBLE)
+        {
+          record_fps_ = p.as_double();
         }
       }
       rcl_interfaces::msg::SetParametersResult result;
@@ -164,10 +193,11 @@ private:
         giveUp();
       }
     }
-    if (glfw)
-    {
-      glfwTerminate();
-    }
+    // glfwTerminate is left out on purpose: the window is destroyed in close(), and what
+    // GLFW itself holds goes with the process. Called here, it ended the node in a
+    // segmentation fault every time a window had been open (WSLg, Mesa's D3D12 driver:
+    // seemingly a thread of the driver's that runs on after its library is taken away).
+    (void)glfw;
   }
 
   // No window from here on, until "gui" is set again.
@@ -235,6 +265,7 @@ private:
 
   void close()
   {
+    endRecording();
     mjr_freeContext(&context_);
     mjv_freeScene(&scene_);
     glfwDestroyWindow(window_);
@@ -268,6 +299,7 @@ private:
           whatIsHidden();
           hidden_stale_ = false;
         }
+        placeCamera();
         camera_moved_ = camera_moved_ || !moves_.empty();
         for (const Move &move : moves_)
         {
@@ -320,6 +352,7 @@ private:
       mjr_overlay(mjFONT_NORMAL, mjGRID_BOTTOMRIGHT, viewport, "H: keys", nullptr, &context_);
     }
     savePicture(viewport);
+    record(viewport, time);
     glfwSwapBuffers(window_);
   }
 
@@ -515,6 +548,157 @@ private:
     }
   }
 
+  // The view asked for with gui_camera, taken once for each time it is set. A view that was
+  // asked for is not left for the first robot (as one moved by hand is not).
+  void placeCamera()
+  {
+    std::vector<double> wanted;
+    {
+      std::lock_guard<std::mutex> own(own_lock_);
+      wanted.swap(camera_wanted_);
+    }
+    if (wanted.size() != 6)
+    {
+      return;
+    }
+    const LookFrom look = lookFrom({wanted[0], wanted[1], wanted[2]}, {wanted[3], wanted[4], wanted[5]});
+    free();
+    std::copy(look.at.begin(), look.at.end(), camera_.lookat);
+    camera_.distance  = look.distance;
+    camera_.azimuth   = look.azimuth;
+    camera_.elevation = look.elevation;
+    camera_moved_     = true;
+  }
+
+  // gui_camera as it was given: six numbers are kept for the window's thread, none is
+  // nothing to do, anything else is refused.
+  bool setCamera(const std::vector<double> &given)
+  {
+    if (!given.empty() && given.size() != 6)
+    {
+      return false;
+    }
+    std::lock_guard<std::mutex> own(own_lock_);
+    camera_wanted_ = given;
+    return true;
+  }
+
+  // The frame just drawn, the bottom row first, written to a file: PNG (quickly packed for a
+  // recording, where there are many) or, without libpng, PPM.
+  bool writeFrame(const std::string &path, const mjrRect &viewport, bool quickly)
+  {
+    std::vector<unsigned char> rgb(static_cast<size_t>(3) * viewport.width * viewport.height);
+    mjr_readPixels(rgb.data(), nullptr, viewport, &context_);
+#ifdef MUJOCO_SIM_GUI_HAVE_PNG
+    png_image image{};
+    image.version = PNG_IMAGE_VERSION;
+    image.width   = static_cast<png_uint_32>(viewport.width);
+    image.height  = static_cast<png_uint_32>(viewport.height);
+    image.format  = PNG_FORMAT_RGB;
+    image.flags   = quickly ? PNG_IMAGE_FLAG_FAST : 0;
+    return png_image_write_to_file(&image, path.c_str(), 0, rgb.data(), -3 * viewport.width, nullptr) != 0;
+#else
+    (void)quickly;
+    if (FILE *file = std::fopen(path.c_str(), "wb"))
+    {
+      std::fprintf(file, "P6\n%d %d\n255\n", viewport.width, viewport.height);
+      for (int row = viewport.height - 1; row >= 0; --row)
+      {
+        std::fwrite(rgb.data() + static_cast<size_t>(3) * viewport.width * row, 1, static_cast<size_t>(3) * viewport.width, file);
+      }
+      return std::fclose(file) == 0;
+    }
+    return false;
+#endif
+  }
+
+  // The recording (gui_record_dir): the frame just drawn is kept when the simulated time has
+  // gone on by 1 / gui_record_fps since the last one kept. The window does not draw at an
+  // even rate, least of all against the simulated time, so the list beside the frames says
+  // how long each one stood; it is written as the frames come, and holds whatever happens.
+  void record(const mjrRect &viewport, double time)
+  {
+    std::string dir;
+    {
+      std::lock_guard<std::mutex> own(own_lock_);
+      dir = record_dir_;
+    }
+    if (dir != recording_to_)
+    {
+      endRecording();
+      if (dir.empty())
+      {
+        return;
+      }
+      std::error_code failed;
+      std::filesystem::create_directories(dir, failed);
+      record_list_ = std::fopen((std::filesystem::path(dir) / "frames.ffconcat").string().c_str(), "w");
+      if (!record_list_)
+      {
+        RCLCPP_WARN(node_->get_logger(), "gui: no recording, %s cannot be written to", dir.c_str());
+        std::lock_guard<std::mutex> own(own_lock_);
+        record_dir_.clear();
+        return;
+      }
+      std::fputs("ffconcat version 1.0\n", record_list_);
+      recording_to_ = dir;
+      recorded_     = 0;
+      RCLCPP_INFO(node_->get_logger(), "gui: recording to %s", dir.c_str());
+    }
+    if (recording_to_.empty())
+    {
+      return;
+    }
+    const double period = 1.0 / std::clamp(record_fps_.load(), 1.0, 240.0);
+    // The time went back (a reset): the recording goes on from here.
+    if (recorded_ > 0 && time < recorded_at_)
+    {
+      recorded_at_ = time - period;
+    }
+    if (recorded_ > 0 && time - recorded_at_ < period - 1e-9)
+    {
+      return;
+    }
+    char name[32];
+#ifdef MUJOCO_SIM_GUI_HAVE_PNG
+    std::snprintf(name, sizeof name, "frame_%06d.png", recorded_);
+#else
+    std::snprintf(name, sizeof name, "frame_%06d.ppm", recorded_);
+#endif
+    if (!writeFrame((std::filesystem::path(recording_to_) / name).string(), viewport, true))
+    {
+      RCLCPP_WARN(node_->get_logger(), "gui: the recording stops, %s could not be written", name);
+      {
+        std::lock_guard<std::mutex> own(own_lock_);
+        record_dir_.clear();
+      }
+      endRecording();
+      return;
+    }
+    if (recorded_ > 0)
+    {
+      std::fprintf(record_list_, "duration %.6f\n", time - recorded_at_);
+    }
+    std::fprintf(record_list_, "file %s\n", name);
+    std::fflush(record_list_);
+    recorded_at_ = time;
+    ++recorded_;
+  }
+
+  void endRecording()
+  {
+    if (recording_to_.empty())
+    {
+      return;
+    }
+    // The last frame stands for one period (ffmpeg's concat wants a duration for each).
+    std::fprintf(record_list_, "duration %.6f\n", 1.0 / std::clamp(record_fps_.load(), 1.0, 240.0));
+    std::fclose(record_list_);
+    record_list_ = nullptr;
+    RCLCPP_INFO(node_->get_logger(), "gui: %d frames recorded to %s (frames.ffconcat lists them)", recorded_, recording_to_.c_str());
+    recording_to_.clear();
+  }
+
   // The frame just drawn saved as it is seen, if one was asked for.
   void savePicture(const mjrRect &viewport)
   {
@@ -527,27 +711,7 @@ private:
     {
       return;
     }
-    std::vector<unsigned char> rgb(static_cast<size_t>(3) * viewport.width * viewport.height);
-    mjr_readPixels(rgb.data(), nullptr, viewport, &context_);  // the bottom row first
-    bool saved = false;
-#ifdef MUJOCO_SIM_GUI_HAVE_PNG
-    png_image image{};
-    image.version = PNG_IMAGE_VERSION;
-    image.width   = static_cast<png_uint_32>(viewport.width);
-    image.height  = static_cast<png_uint_32>(viewport.height);
-    image.format  = PNG_FORMAT_RGB;
-    saved         = png_image_write_to_file(&image, path.c_str(), 0, rgb.data(), -3 * viewport.width, nullptr) != 0;
-#else
-    if (FILE *file = std::fopen(path.c_str(), "wb"))
-    {
-      std::fprintf(file, "P6\n%d %d\n255\n", viewport.width, viewport.height);
-      for (int row = viewport.height - 1; row >= 0; --row)
-      {
-        std::fwrite(rgb.data() + static_cast<size_t>(3) * viewport.width * row, 1, static_cast<size_t>(3) * viewport.width, file);
-      }
-      saved = std::fclose(file) == 0;
-    }
-#endif
+    const bool saved = writeFrame(path, viewport, false);
     std::error_code   ignored;
     const std::string full = std::filesystem::absolute(path, ignored).string();
     if (saved)
@@ -685,8 +849,11 @@ private:
   std::atomic<bool> quit_{false}, wanted_{false};
   std::atomic<int>  state_{-1};  // SimulationState of the last answer, -1 before the first
   int               width_{1280}, height_{720};
-  std::mutex        own_lock_;      // of picture_path_
-  std::string       picture_path_;  // where the next frame is to be saved
+  std::mutex          own_lock_;       // of picture_path_, camera_wanted_ and record_dir_
+  std::string         picture_path_;   // where the next frame is to be saved
+  std::vector<double> camera_wanted_;  // gui_camera, until the window has taken it
+  std::string         record_dir_;     // gui_record_dir
+  std::atomic<double> record_fps_{30.0};
 
   // Under the simulation's lock.
   mjModel *model_{nullptr};
@@ -711,6 +878,10 @@ private:
   double cursor_x_{0.0}, cursor_y_{0.0}, press_x_{0.0}, press_y_{0.0}, last_press_{-1.0}, opened_at_{0.0}, asked_at_{-1.0};
   int    pictures_{0};
   Pace   pace_;
+  std::string recording_to_;          // the directory of the recording that runs, "" for none
+  FILE       *record_list_{nullptr};  // its frames.ffconcat
+  int         recorded_{0};           // frames kept
+  double      recorded_at_{0.0};      // the simulated time of the last one
 };
 
 }  // namespace mujoco_ros2_sim_gui

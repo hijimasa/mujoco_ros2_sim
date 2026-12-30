@@ -66,6 +66,8 @@ ros2 param set /mujoco_sim gui true                            # 動いている
 | `gui` | `false` | ウィンドウを開く。動作中に変えられる |
 | `gui_width`・`gui_height` | 1280・720 | 開くときの大きさ（ピクセル） |
 | `gui_picture` | `""` | 動作中にパスを設定すると、次のフレームをそこへ保存する（`ros2 param set /mujoco_sim gui_picture /tmp/a.png`。記録やスクリプト用） |
+| `gui_camera` | `[]` | 始めの視点: `[目の x, y, z, 見る点の x, y, z]`（ワールド座標、m）。空なら原点を 6 m 先から見て、最初のロボットに寄る。動作中にも設定できる（`ros2 param set /mujoco_sim gui_camera "[0.3, -2.4, 1.5, 2.3, 0.0, 0.25]"`）。指定した視点はロボットが現れても動かさない |
+| `gui_record_dir`・`gui_record_fps` | `""`・30 | 動作中にディレクトリを設定すると、フレームを `frame_000000.png` … として保存する。シミュレーションの時刻が 1 / `gui_record_fps` 秒進むごとに多くても 1 枚。`""` に戻すと終わる。描画の間隔は一定でないので、各フレームの長さを `frames.ffconcat` に書く（`ffmpeg -f concat -i frames.ffconcat -vf fps=30 -pix_fmt yuv420p out.mp4`）。一時停止のあいだは増えない |
 
 ## しくみ
 
@@ -106,10 +108,15 @@ ros2 param set /mujoco_sim gui true                            # 動いている
 - 適合試験（servo_demo 42 件・diffbot 45 件合格）と `sim_test_utils/examples` 15 件は、この拡張を入れた状態（ウィンドウは開かない）で変わらない。
 - **本体の不具合を 1 つ直した**: 拡張へ「モデルを組み直した」と知らせる時点で、ボディの持ち主の表（`Simulation::body_owners`）が 1 回前のままだった。
   最初のロボットをウィンドウが認識できず、画面合わせが 2 台目のスポーンまで遅れていた。知らせるのを表の更新の後にした。
+- **ウィンドウを開いたまま止めると、終了時に Segmentation fault になっていたのを直した**: すべて閉じ終えたあとの `glfwTerminate` で落ちていた
+  （WSLg、Mesa の D3D12）。ウィンドウは閉じるが `glfwTerminate` は呼ばず、プロセスの終了に任せる。開いたまま SIGINT で終了コード 0 を 3 回、
+  開く・閉じる・開くのあとでも 0。
+- `gui_camera` と録画: 幅 1280 × 720、30 枚 / 秒の指定で 21 秒のあいだに 487 枚（実時間比 x1.00 のまま）、ffmpeg で 21.0 秒の動画になった。
 - 自動のテストは計算の部分（`test_view`）だけ。ウィンドウそのものは上の手作業の確認。
 
 ## まだ無いもの
 
-- Unity の GUI にあるもの: GUI からのスポーン、エンティティ一覧と関節スライダ、センサ出力（点群など）の重ね描き、ワールドの読み込みボタン、動画の記録。
-- 起動時の視点の指定。日本語の表示（MuJoCo の文字は ASCII だけ）。
+- Unity の GUI にあるもの: GUI からのスポーン、エンティティ一覧と関節スライダ、センサ出力（点群など）の重ね描き、ワールドの読み込みボタン。
+  動画はフレームの保存まで（`gui_record_dir`）で、動画ファイルにするのは ffmpeg。
+- 日本語の表示（MuJoCo の文字は ASCII だけ）。
 - Wayland だけの環境（X11 / XWayland が要る）。WSLg 以外での確認。
