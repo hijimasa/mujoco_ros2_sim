@@ -1,0 +1,26 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>mujoco_ros2_sim_core</name>
+  <version>0.1.0</version>
+  <description>MuJoCo behind ROS 2: a node that spawns robots from URDF through the simulation_interfaces services and speaks the topics and services of Unity_ROS2_Robot_Simulator (joint commands and states, ground truth, /clock).</description>
+  <maintainer email="hijimasa@gmail.com">Masaaki Hijikata</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>pluginlib</depend>
+  <depend>rclcpp</depend>
+  <depend>rclcpp_action</depend>
+  <depend>sensor_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>std_msgs</depend>
+  <depend>rosgraph_msgs</depend>
+  <depend>simulation_interfaces</depend>
+  <depend>simulation_extra_interfaces</depend>
+  <depend>tinyxml2_vendor</depend>
+  <test_depend>ament_cmake_gtest</test_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

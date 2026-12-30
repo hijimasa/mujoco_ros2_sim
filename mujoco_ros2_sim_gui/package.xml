@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>mujoco_ros2_sim_gui</name>
+  <version>0.1.0</version>
+  <description>A window on mujoco_ros2_sim: the world and the robots seen from a camera moved with the mouse, one line of status and a handful of keys, as an extension that is loaded into the simulator.</description>
+  <maintainer email="hijimasa@gmail.com">Masaaki Hijikata</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>mujoco_ros2_sim_core</depend>
+  <depend>pluginlib</depend>
+  <depend>rclcpp</depend>
+  <depend>simulation_interfaces</depend>
+  <depend>tinyxml2_vendor</depend>
+  <test_depend>ament_cmake_gtest</test_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

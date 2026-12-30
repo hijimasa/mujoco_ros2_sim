@@ -1,0 +1,31 @@
+mujoco_ros2_sim
+Copyright 2026 Masaaki Hijikata
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Ported from other projects
+--------------------------
+
+mujoco_ros2_sim_sensors contains C++ ports of parts of UnitySensors (Apache License 2.0,
+Copyright 2020-2024 Ryodo Tanaka and Akiro Harada): see mujoco_ros2_sim_sensors/NOTICE.
+
+mujoco_ros2_sim_core's servo model (servo.hpp, servo.cpp) implements the equations of the
+<servo_model> of Unity_ROS2_Robot_Simulator (Apache License 2.0,
+https://github.com/REACT-ROBOT/Unity_ROS2_Robot_Simulator), whose topics, services and URDF
+extensions this simulator follows.
+
+Downloaded when the packages are built (not in this repository)
+----------------------------------------------------------------
+
+MuJoCo 4.2.0 (Apache License 2.0, Copyright DeepMind Technologies Limited): the released
+library, linked by the node. Its LICENSE and THIRD_PARTY_NOTICES are installed with
+mujoco_ros2_sim_core.
+https://github.com/google-deepmind/mujoco
+
+V-HACD 4.1.0 (BSD 3-Clause License, Copyright (c) 2011 Khaled Mamou): the header,
+compiled into mujoco_ros2_sim_core. Its LICENSE is installed with mujoco_ros2_sim_core.
+https://github.com/kmammou/v-hacd
+
+GLFW 3.4 (zlib/libpng License, Copyright Marcus Geelnard and Camilla Löwy): compiled into
+the extension of mujoco_ros2_sim_gui.
+https://github.com/glfw/glfw

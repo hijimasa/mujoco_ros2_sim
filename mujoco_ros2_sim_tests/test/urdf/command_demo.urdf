@@ -1,0 +1,64 @@
+<?xml version="1.0"?>
+<!-- For command_probe.py: two joints commanded by effort (one with a limit on the interface)
+     and a wheel commanded by velocity, on a stand fixed to the world. The joints turn about
+     the vertical, so that weight does nothing to them. command_timeout: 0.5 s (the probe
+     takes the line out for the run without one). -->
+<robot name="CommandDemo">
+  <ros2_control name="CommandDemo" type="system">
+    <hardware>
+      <plugin>topic_based_ros2_control/TopicBasedSystem</plugin>
+      <param name="joint_commands_topic">/CommandDemo/joint_command</param>
+      <param name="joint_states_topic">/CommandDemo/joint_states</param>
+      <param name="ground_truth_topic">/CommandDemo/ground_truth</param>
+      <param name="command_timeout">0.5</param>
+    </hardware>
+    <joint name="arm_joint">
+      <command_interface name="effort"/>
+      <state_interface name="position"/><state_interface name="velocity"/><state_interface name="effort"/>
+    </joint>
+    <joint name="capped_joint">
+      <command_interface name="effort"><param name="min">-0.02</param><param name="max">0.02</param></command_interface>
+      <state_interface name="position"/><state_interface name="velocity"/><state_interface name="effort"/>
+    </joint>
+    <joint name="wheel_joint">
+      <command_interface name="velocity"/>
+      <state_interface name="position"/><state_interface name="velocity"/>
+    </joint>
+  </ros2_control>
+  <link name="world">
+    <inertial><mass value="0.001"/><inertia ixx="0.00001" ixy="0" ixz="0" iyy="0.00001" iyz="0" izz="0.00001"/></inertial>
+  </link>
+  <link name="stand">
+    <inertial><mass value="1.0"/><inertia ixx="0.01" ixy="0" ixz="0" iyy="0.01" iyz="0" izz="0.01"/></inertial>
+    <visual><origin xyz="0 0 0.25"/><geometry><box size="0.9 0.05 0.5"/></geometry></visual>
+  </link>
+  <joint name="stand_joint" type="fixed"><parent link="world"/><child link="stand"/></joint>
+  <!-- 0.02 kg m2 about the joint: 0.02 N m turns it 1 rad/s faster every second. -->
+  <link name="arm">
+    <inertial><mass value="1.0"/><inertia ixx="0.02" ixy="0" ixz="0" iyy="0.02" iyz="0" izz="0.02"/></inertial>
+    <visual><geometry><box size="0.3 0.03 0.03"/></geometry></visual>
+  </link>
+  <joint name="arm_joint" type="continuous">
+    <parent link="stand"/><child link="arm"/><origin xyz="-0.3 0 0.55"/><axis xyz="0 0 1"/>
+    <limit effort="0" velocity="100.0"/>
+  </joint>
+  <link name="capped">
+    <inertial><mass value="1.0"/><inertia ixx="0.02" ixy="0" ixz="0" iyy="0.02" iyz="0" izz="0.02"/></inertial>
+    <visual><geometry><box size="0.3 0.03 0.03"/></geometry></visual>
+  </link>
+  <joint name="capped_joint" type="continuous">
+    <parent link="stand"/><child link="capped"/><origin xyz="0 0 0.55"/><axis xyz="0 0 1"/>
+    <limit effort="0" velocity="100.0"/>
+  </joint>
+  <!-- Heavy for its size: a velocity drive of 100 N m s/rad at a 1 ms step chatters on a
+       wheel of much less than 0.1 kg m2 that carries nothing. -->
+  <link name="wheel">
+    <inertial><mass value="10.0"/><inertia ixx="0.5" ixy="0" ixz="0" iyy="0.5" iyz="0" izz="0.5"/></inertial>
+    <visual><geometry><cylinder radius="0.1" length="0.03"/></geometry></visual>
+  </link>
+  <joint name="wheel_joint" type="continuous">
+    <parent link="stand"/><child link="wheel"/><origin xyz="0.3 0 0.55"/><axis xyz="0 0 1"/>
+    <drive damping="30000.0" stiffness="0.0"/>
+    <limit effort="100.0" velocity="100.0"/>
+  </joint>
+</robot>

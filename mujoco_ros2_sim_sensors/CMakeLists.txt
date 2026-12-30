@@ -1,0 +1,81 @@
+cmake_minimum_required(VERSION 3.16)
+project(mujoco_ros2_sim_sensors)
+
+if(NOT CMAKE_CXX_STANDARD)
+  set(CMAKE_CXX_STANDARD 17)
+endif()
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  add_compile_options(-Wall -Wextra -Wpedantic)
+endif()
+
+find_package(ament_cmake REQUIRED)
+find_package(mujoco_ros2_sim_core REQUIRED)
+find_package(pluginlib REQUIRED)
+find_package(rclcpp REQUIRED)
+find_package(geometry_msgs REQUIRED)
+find_package(sensor_msgs REQUIRED)
+find_package(std_msgs REQUIRED)
+find_package(simulation_extra_interfaces REQUIRED)
+# The GNSS receiver's RTK status and satellites (gps_msgs/GPSFix) and its NMEA sentences
+# (nmea_msgs/Sentence, what a robot's GPS reads through a serial port emulator). Without the
+# packages the extension is built without those two topics.
+find_package(gps_msgs QUIET)
+find_package(nmea_msgs QUIET)
+# The cameras: an OpenGL context without a display (EGL) for the pictures, libjpeg for
+# <format>jpeg. Without EGL the extension is built without pictures.
+find_package(OpenGL QUIET COMPONENTS EGL)
+find_package(JPEG QUIET)
+
+# The models of the GNSS receiver and the magnetic guide sensor and their reading of the
+# URDF. They know neither MuJoCo nor ROS.
+add_library(mujoco_ros2_sim_sensors_model STATIC src/gnss.cpp src/magnetic_guide.cpp src/gnss_guide_urdf.cpp)
+target_include_directories(mujoco_ros2_sim_sensors_model PUBLIC include)
+target_link_libraries(mujoco_ros2_sim_sensors_model PUBLIC mujoco_sim::model)
+set_target_properties(mujoco_ros2_sim_sensors_model PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# The extension that mujoco_sim_node loads.
+add_library(mujoco_ros2_sim_sensors_extension SHARED src/extension.cpp src/urdf.cpp src/camera_renderer.cpp src/gnss_guide.cpp)
+target_include_directories(mujoco_ros2_sim_sensors_extension PRIVATE include)
+target_link_libraries(mujoco_ros2_sim_sensors_extension mujoco_ros2_sim_sensors_model mujoco_sim::model)
+ament_target_dependencies(mujoco_ros2_sim_sensors_extension pluginlib rclcpp geometry_msgs sensor_msgs std_msgs simulation_extra_interfaces)
+if(gps_msgs_FOUND)
+  ament_target_dependencies(mujoco_ros2_sim_sensors_extension gps_msgs)
+  target_compile_definitions(mujoco_ros2_sim_sensors_extension PRIVATE MUJOCO_SIM_SENSORS_HAVE_GPS_MSGS)
+else()
+  message(WARNING "gps_msgs not found: no <link>/extended_fix from the GNSS receivers (apt install ros-$ENV{ROS_DISTRO}-gps-msgs)")
+endif()
+if(nmea_msgs_FOUND)
+  ament_target_dependencies(mujoco_ros2_sim_sensors_extension nmea_msgs)
+  target_compile_definitions(mujoco_ros2_sim_sensors_extension PRIVATE MUJOCO_SIM_SENSORS_HAVE_NMEA_MSGS)
+else()
+  message(WARNING "nmea_msgs not found: no <link>/nmea from the GNSS receivers, a robot's GPS gets nothing (apt install ros-$ENV{ROS_DISTRO}-nmea-msgs)")
+endif()
+if(TARGET OpenGL::EGL)
+  target_link_libraries(mujoco_ros2_sim_sensors_extension OpenGL::EGL)
+  target_compile_definitions(mujoco_ros2_sim_sensors_extension PRIVATE MUJOCO_SIM_SENSORS_HAVE_EGL)
+else()
+  message(WARNING "EGL not found: the cameras (<sensor type=\"camera\">) give no pictures (apt install libegl-dev)")
+endif()
+if(JPEG_FOUND)
+  target_link_libraries(mujoco_ros2_sim_sensors_extension JPEG::JPEG)
+  target_compile_definitions(mujoco_ros2_sim_sensors_extension PRIVATE MUJOCO_SIM_SENSORS_HAVE_JPEG)
+else()
+  message(WARNING "libjpeg not found: a camera asked for JPEG gives raw pictures (apt install libjpeg-dev)")
+endif()
+pluginlib_export_plugin_description_file(mujoco_ros2_sim_core plugins.xml)
+
+install(TARGETS mujoco_ros2_sim_sensors_extension LIBRARY DESTINATION lib)
+install(FILES NOTICE DESTINATION share/${PROJECT_NAME})
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_gnss test/test_gnss.cpp)
+  target_link_libraries(test_gnss mujoco_ros2_sim_sensors_model)
+  ament_add_gtest(test_magnetic_guide test/test_magnetic_guide.cpp)
+  target_link_libraries(test_magnetic_guide mujoco_ros2_sim_sensors_model)
+endif()
+
+ament_package()

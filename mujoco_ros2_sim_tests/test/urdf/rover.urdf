@@ -1,0 +1,62 @@
+<?xml version="1.0"?>
+<!-- For test_mobile_robot.py: a robot on two driven wheels (radius 0.1 m, 0.4 m apart, both
+     turning about +y: forward is + on both) with a ball without friction before and behind
+     that just clears the floor, a LiDAR on top and an IMU in the body. The wheels are narrow:
+     a cylinder touches the floor at its two rims, and on wheels 40 mm wide the robot turned
+     a fifth less than its wheels rolled. -->
+<robot name="rover">
+  <ros2_control name="rover" type="system">
+    <hardware>
+      <plugin>topic_based_ros2_control/TopicBasedSystem</plugin>
+      <param name="joint_commands_topic">/rover/joint_command</param>
+      <param name="joint_states_topic">/rover/joint_states</param>
+      <param name="ground_truth_topic">/rover/ground_truth</param>
+    </hardware>
+    <joint name="left_wheel_joint">
+      <command_interface name="velocity"/>
+      <state_interface name="position"/><state_interface name="velocity"/>
+    </joint>
+    <joint name="right_wheel_joint">
+      <command_interface name="velocity"/>
+      <state_interface name="position"/><state_interface name="velocity"/>
+    </joint>
+  </ros2_control>
+  <collision_material name="ball"><friction static="0.0" dynamic="0.0" combine="minimum"/></collision_material>
+  <link name="base_link">
+    <inertial><origin xyz="0 0 0.12"/><mass value="10.0"/><inertia ixx="0.2" ixy="0" ixz="0" iyy="0.3" iyz="0" izz="0.4"/></inertial>
+    <visual><origin xyz="0 0 0.14"/><geometry><box size="0.5 0.3 0.12"/></geometry></visual>
+    <collision><origin xyz="0 0 0.14"/><geometry><box size="0.5 0.3 0.12"/></geometry></collision>
+    <collision><origin xyz="0.2 0 0.042"/><geometry><sphere radius="0.04"/></geometry><collision_material name="ball"/></collision>
+    <collision><origin xyz="-0.2 0 0.042"/><geometry><sphere radius="0.04"/></geometry><collision_material name="ball"/></collision>
+  </link>
+  <link name="left_wheel">
+    <inertial><mass value="1.0"/><inertia ixx="0.003" ixy="0" ixz="0" iyy="0.005" iyz="0" izz="0.003"/></inertial>
+    <visual><origin rpy="1.5707963 0 0"/><geometry><cylinder radius="0.1" length="0.01"/></geometry></visual>
+    <collision><origin rpy="1.5707963 0 0"/><geometry><cylinder radius="0.1" length="0.01"/></geometry></collision>
+  </link>
+  <link name="right_wheel">
+    <inertial><mass value="1.0"/><inertia ixx="0.003" ixy="0" ixz="0" iyy="0.005" iyz="0" izz="0.003"/></inertial>
+    <visual><origin rpy="1.5707963 0 0"/><geometry><cylinder radius="0.1" length="0.01"/></geometry></visual>
+    <collision><origin rpy="1.5707963 0 0"/><geometry><cylinder radius="0.1" length="0.01"/></geometry></collision>
+  </link>
+  <joint name="left_wheel_joint" type="continuous">
+    <parent link="base_link"/><child link="left_wheel"/><origin xyz="0 0.2 0.1"/><axis xyz="0 1 0"/>
+  </joint>
+  <joint name="right_wheel_joint" type="continuous">
+    <parent link="base_link"/><child link="right_wheel"/><origin xyz="0 -0.2 0.1"/><axis xyz="0 1 0"/>
+  </joint>
+  <link name="lidar_link">
+    <inertial><mass value="0.1"/><inertia ixx="0.0001" ixy="0" ixz="0" iyy="0.0001" iyz="0" izz="0.0001"/></inertial>
+  </link>
+  <joint name="lidar_joint" type="fixed"><parent link="base_link"/><child link="lidar_link"/><origin xyz="0 0 0.3"/></joint>
+  <simulation>
+    <sensor name="lidar_link" type="lidar">
+      <update_rate>10</update_rate>
+      <ray>
+        <scan><horizontal><samples>360</samples><resolution>1</resolution><min_angle>-3.1415927</min_angle><max_angle>3.1415927</max_angle></horizontal></scan>
+        <range><min>0.05</min><max>20.0</max><resolution>0.01</resolution></range>
+      </ray>
+    </sensor>
+    <sensor name="base_link" type="imu"><update_rate>50</update_rate></sensor>
+  </simulation>
+</robot>

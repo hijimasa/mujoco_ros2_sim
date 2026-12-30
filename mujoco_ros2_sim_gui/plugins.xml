@@ -1,0 +1,5 @@
+<library path="mujoco_ros2_sim_gui_extension">
+  <class name="gui" type="mujoco_ros2_sim_gui::GuiExtension" base_class_type="mujoco_sim::Extension">
+    <description>A window on the simulation (parameter "gui"): the view, one line of status, a handful of keys.</description>
+  </class>
+</library>

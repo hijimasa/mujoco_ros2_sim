@@ -1,0 +1,19 @@
+# For the packages of the simulator's extensions: after find_package(mujoco_ros2_sim_core),
+#   target_link_libraries(<extension> mujoco_sim::model)
+# gives the simulator's headers (mujoco_ros2_sim_core/extension.hpp), MuJoCo's, and both libraries.
+get_filename_component(_mujoco_sim_prefix "${mujoco_ros2_sim_core_DIR}/../../.." ABSOLUTE)
+if(NOT TARGET mujoco_sim::mujoco)
+  add_library(mujoco_sim::mujoco SHARED IMPORTED)
+  set_target_properties(mujoco_sim::mujoco PROPERTIES
+    IMPORTED_LOCATION "${_mujoco_sim_prefix}/lib/libmujoco.so.@MUJOCO_VERSION@"
+    IMPORTED_SONAME libmujoco.so.@MUJOCO_VERSION@)
+endif()
+if(NOT TARGET mujoco_sim::model)
+  add_library(mujoco_sim::model SHARED IMPORTED)
+  set_target_properties(mujoco_sim::model PROPERTIES
+    IMPORTED_LOCATION "${_mujoco_sim_prefix}/lib/libmujoco_sim_model.so"
+    IMPORTED_SONAME libmujoco_sim_model.so
+    INTERFACE_INCLUDE_DIRECTORIES "${_mujoco_sim_prefix}/include"
+    INTERFACE_LINK_LIBRARIES "mujoco_sim::mujoco;tinyxml2::tinyxml2")
+endif()
+unset(_mujoco_sim_prefix)

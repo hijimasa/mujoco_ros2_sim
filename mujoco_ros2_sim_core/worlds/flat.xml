@@ -1,0 +1,37 @@
+<!--
+  The world of mujoco_sim_node: a flat floor. The robots are put in by the node.
+
+  The settings here are the ones the mecanum wheels were compared with the Unity simulator
+  at: 1000 Hz, elliptic friction cones, stiff contacts. At
+  200 Hz the rollers slip sideways more than they should (26 mm/m against 21 mm/m).
+  A world of your own: copy this file, add geoms to <worldbody>, and give the node its path
+  (parameter "world"). Geoms in group 0 (the default) are what the LiDARs see.
+-->
+<mujoco model="flat">
+  <!-- Some of the robots' URDFs give small links an inertia no real body can have (the
+       largest of the three above the sum of the other two): MuJoCo refuses those unless it
+       may even them out. Keep this line in a world of your own. -->
+  <compiler balanceinertia="true"/>
+  <option timestep="0.001" integrator="implicitfast" cone="elliptic" impratio="10"/>
+  <size memory="500M"/>
+  <default>
+    <geom solref="0.002 1" solimp="0.95 0.99 0.001"/>
+  </default>
+  <!-- For the cameras only (nothing here changes the physics): daylight from a sun that is
+       the same everywhere, some light from all around, and a sky. The sun casts no shadows:
+       MuJoCo's shadow map left black specks on the floor, in places that depend on where the
+       camera looks. A world of your own wants
+       the same, or its pictures are dark under a black sky. -->
+  <visual>
+    <headlight ambient="0.45 0.45 0.45" diffuse="0.25 0.25 0.25" specular="0 0 0"/>
+  </visual>
+  <asset>
+    <texture name="sky" type="skybox" builtin="gradient" rgb1="0.55 0.72 0.92" rgb2="0.85 0.90 0.95" width="256" height="256"/>
+  </asset>
+  <worldbody>
+    <light name="sun" directional="true" pos="0 0 20" dir="-0.35 0.25 -1" diffuse="0.75 0.75 0.72" specular="0.1 0.1 0.1"
+           castshadow="false"/>
+    <!-- Friction 0.6 as the Unity simulator's floor; a robot's own value wins when it is higher. -->
+    <geom name="floor" type="plane" size="0 0 0.05" friction="0.6 0.005 0.0001" rgba="0.7 0.7 0.7 1"/>
+  </worldbody>
+</mujoco>

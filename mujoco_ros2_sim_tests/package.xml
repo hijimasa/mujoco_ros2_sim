@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>mujoco_ros2_sim_tests</name>
+  <version>0.1.0</version>
+  <description>Tests of mujoco_ros2_sim through the running node: colcon test starts mujoco_sim_node with its extensions on a ROS domain of its own and checks its services, the commands, the sensors and a mobile robot against it.</description>
+  <maintainer email="hijimasa@gmail.com">Masaaki Hijikata</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <test_depend>ament_cmake_test</test_depend>
+  <test_depend>python3-pytest</test_depend>
+  <test_depend>mujoco_ros2_sim_core</test_depend>
+  <test_depend>mujoco_ros2_sim_sensors</test_depend>
+  <test_depend>sim_test_utils</test_depend>
+  <test_depend>simulation_interfaces</test_depend>
+  <test_depend>simulation_extra_interfaces</test_depend>
+  <test_depend>rclpy</test_depend>
+  <test_depend>sensor_msgs</test_depend>
+  <test_depend>rosgraph_msgs</test_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

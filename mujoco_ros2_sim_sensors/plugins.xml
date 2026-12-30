@@ -1,0 +1,5 @@
+<library path="mujoco_ros2_sim_sensors_extension">
+  <class name="sensors" type="mujoco_ros2_sim_sensors::SensorsExtension" base_class_type="mujoco_sim::Extension">
+    <description>Sensors of a robot's URDF: LiDAR, IMU, contact sensor, the colour, depth, RGB-D, fisheye and panoramic cameras, the GNSS receiver and the magnetic guide sensor.</description>
+  </class>
+</library>

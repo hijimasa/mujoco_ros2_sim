@@ -1,0 +1,30 @@
+mujoco_ros2_sim_sensors
+Copyright 2026 Masaaki Hijikata
+
+Licensed under the Apache License, Version 2.0.
+
+This package contains C++ ports of parts of UnitySensors, which is licensed under the
+Apache License, Version 2.0:
+
+    UnitySensors
+    Copyright 2020-2024 Ryodo Tanaka and Akiro Harada
+    https://github.com/Field-Robotics-Japan/UnitySensors
+
+The ported code was translated from C# to C++ and changed to run without Unity (the rays
+are cast by the caller, the random numbers of .NET's System.Random are reproduced).
+
+Ported from UnitySensors as published by its authors:
+
+  - Sensors/GNSS/GNSSSensor.cs and Utils/Geometry/GeoCoordinateConverter.cs
+    (the receiver's fix and the geodetic conversion), the base of
+    include/mujoco_ros2_sim_sensors/gnss.hpp and src/gnss.cpp
+
+Ported from additions to UnitySensors by Masaaki Hijikata (the fork
+https://github.com/hijimasa/UnitySensors, commit 2547377; Apache License, Version 2.0):
+
+  - Sensors/GNSS: GnssConstellation, GnssReflection, GnssNlosBias, CarrierLockTracker,
+    RtkQualityModel, GnssSkyViewSensor, NmeaProtocol and the changes to GNSSSensor
+    (include/mujoco_ros2_sim_sensors/gnss.hpp, src/gnss.cpp, test/test_gnss.cpp)
+  - Sensors/MagneticGuide: MagneticGuideSolver, MagneticGuideSensor and their tests
+    (include/mujoco_ros2_sim_sensors/magnetic_guide.hpp, src/magnetic_guide.cpp,
+    test/test_magnetic_guide.cpp)
