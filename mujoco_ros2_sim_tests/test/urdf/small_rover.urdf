@@ -1,0 +1,46 @@
+<?xml version="1.0"?>
+<!-- For test_light_wheels.py: a small robot whose wheels are light against their velocity
+     drive's gain (1e-4 kg m^2 about the axle against kv dt = 100 * 0.001) and 20 mm wide.
+     Radius 0.05 m, 0.2 m apart, both turning about +y; a ball without friction before and
+     behind that just clears the floor. <limit effort="100"> is 1.745 N m (times pi / 180). -->
+<robot name="small_rover">
+  <ros2_control name="small_rover" type="system">
+    <hardware>
+      <plugin>topic_based_ros2_control/TopicBasedSystem</plugin>
+      <param name="joint_commands_topic">/small_rover/joint_command</param>
+      <param name="joint_states_topic">/small_rover/joint_states</param>
+      <param name="ground_truth_topic">/small_rover/ground_truth</param>
+    </hardware>
+    <joint name="left_wheel_joint">
+      <command_interface name="velocity"/>
+      <state_interface name="position"/><state_interface name="velocity"/>
+    </joint>
+    <joint name="right_wheel_joint">
+      <command_interface name="velocity"/>
+      <state_interface name="position"/><state_interface name="velocity"/>
+    </joint>
+  </ros2_control>
+  <collision_material name="ball"><friction static="0.0" dynamic="0.0" combine="minimum"/></collision_material>
+  <link name="base_link">
+    <inertial><origin xyz="0 0 0.05"/><mass value="1.0"/><inertia ixx="0.004" ixy="0" ixz="0" iyy="0.006" iyz="0" izz="0.008"/></inertial>
+    <collision><origin xyz="0 0 0.07"/><geometry><box size="0.24 0.14 0.06"/></geometry></collision>
+    <collision><origin xyz="0.1 0 0.021"/><geometry><sphere radius="0.02"/></geometry><collision_material name="ball"/></collision>
+    <collision><origin xyz="-0.1 0 0.021"/><geometry><sphere radius="0.02"/></geometry><collision_material name="ball"/></collision>
+  </link>
+  <link name="left_wheel">
+    <inertial><mass value="0.05"/><inertia ixx="0.00005" ixy="0" ixz="0" iyy="0.0001" iyz="0" izz="0.00005"/></inertial>
+    <collision><origin rpy="1.5707963 0 0"/><geometry><cylinder radius="0.05" length="0.02"/></geometry></collision>
+  </link>
+  <link name="right_wheel">
+    <inertial><mass value="0.05"/><inertia ixx="0.00005" ixy="0" ixz="0" iyy="0.0001" iyz="0" izz="0.00005"/></inertial>
+    <collision><origin rpy="1.5707963 0 0"/><geometry><cylinder radius="0.05" length="0.02"/></geometry></collision>
+  </link>
+  <joint name="left_wheel_joint" type="continuous">
+    <parent link="base_link"/><child link="left_wheel"/><origin xyz="0 0.1 0.05"/><axis xyz="0 1 0"/>
+    <limit effort="100" velocity="100"/>
+  </joint>
+  <joint name="right_wheel_joint" type="continuous">
+    <parent link="base_link"/><child link="right_wheel"/><origin xyz="0 -0.1 0.05"/><axis xyz="0 1 0"/>
+    <limit effort="100" velocity="100"/>
+  </joint>
+</robot>

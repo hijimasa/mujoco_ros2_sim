@@ -98,6 +98,47 @@ using simulation_interfaces::msg::SimulationState;
 
 namespace
 {
+// The velocity drives. A velocity-commanded joint is driven by
+//   force = kv (command - speed), within the joint's force limit,
+// with the speed taken at the end of the step, so that the drive is stable for a joint of
+// any inertia (a small wheel has 1e-4 kg m^2 against kv dt = 100 * 0.001). An actuator of
+// MuJoCo's does not give that: while its force is at the limit it is put on as it stands,
+// which throws a light joint past its command in one step and back in the next (the wheels
+// of a small robot jumped by 17 rad/s every step), and within the limit the contacts are
+// solved without knowing that the force will fall as the joint follows, so that a wheel
+// pushes the floor with kv times the whole error.
+//
+// So each drive is a constraint, solved together with the contacts: a row of the kind
+// MuJoCo makes for friction in a joint ("hold the speed at zero with at most this force",
+// here a fixed tendon over the joint with frictionloss = the limit), whose softness is set
+// so that it gives the law above, and whose zero is moved to the command in the control
+// callback - the one place between MuJoCo's writing the rows' references and its solving
+// them. The actuator stays in the model with its gain at zero: it holds the command.
+struct VelocityDrive
+{
+  std::string actuator_name, tendon_name;
+  int         actuator{-1}, tendon{-1}, dof{-1};
+  double      kv{0.0};  // [N m s/rad] or [N s/m], as the model text gave it
+};
+// Without a force limit in the URDF: a limit that is never met.
+constexpr double kNoForceLimit = 1e9;
+
+// What the callback needs, of the model the node runs (the callback is one for the process).
+const mjModel   *drive_model = nullptr;
+std::vector<int> drive_actuator_of_tendon;  // -1: not a drive
+
+void moveDriveReferences(const mjModel *m, mjData *d)
+{
+  if (m != drive_model) { return; }
+  // The friction rows come after the equalities. Reference acceleration: -B (speed - command).
+  for (int i = d->ne; i < d->ne + d->nf; ++i)
+  {
+    if (d->efc_type[i] != mjCNSTR_FRICTION_TENDON) { continue; }
+    const int a = drive_actuator_of_tendon[static_cast<size_t>(d->efc_id[i])];
+    if (a >= 0) { d->efc_aref[i] += d->efc_KBIP[4 * i + 1] * d->ctrl[a]; }
+  }
+}
+
 std::string readFile(const std::string &path)
 {
   std::ifstream in(path);
@@ -339,6 +380,7 @@ public:
     }
     extensions_.clear();  // before the loader that holds their code
     if (data_) { mj_deleteData(data_); }
+    if (drive_model == model_) { drive_model = nullptr; }
     if (model_) { mj_deleteModel(model_); }
   }
 
@@ -416,6 +458,7 @@ private:
     {
       throw std::runtime_error(std::string("MuJoCo does not parse the model: ") + error);
     }
+    std::vector<VelocityDrive> drives = makeVelocityDrives(spec);
     mjModel *model = mj_compile(spec, nullptr);
     if (!model)
     {
@@ -456,6 +499,7 @@ private:
     }
     model_ = model;
     data_  = data;
+    resolveVelocityDrives(drives);
     mj_forward(model_, data_);
     for (auto &r : robots_)
     {
@@ -590,7 +634,7 @@ private:
         {
           msg.position.push_back(data_->qpos[robot.qpos_adr[i]]);
           msg.velocity.push_back(data_->qvel[robot.dof_adr[i]]);
-          msg.effort.push_back(data_->qfrc_actuator[robot.dof_adr[i]]);
+          msg.effort.push_back(data_->qfrc_actuator[robot.dof_adr[i]] + drive_effort_[static_cast<size_t>(robot.dof_adr[i])]);
         }
         robot.joint_states_publisher->publish(msg);
       }
@@ -2022,6 +2066,7 @@ private:
     slewPositions();
     driveServos();
     mj_step(model_, data_);
+    readDriveEfforts();
     ++steps_;
     recordContacts();
     publish();
@@ -2060,6 +2105,92 @@ private:
       robot.command_timed_out = true;
       RCLCPP_WARN(get_logger(), "'%s': no command for %.2f s, drives stopped (command_timeout)", r.first.c_str(),
                   robot.model.command_timeout);
+    }
+  }
+
+  // The velocity drives of the model about to be compiled, each turned from the actuator that
+  // the model text gives into the constraint described at VelocityDrive: every actuator on a
+  // hinge or slide joint that is a plain velocity drive, force = kv (command - speed). (The
+  // joints with a servo model have an actuator of another make, and their own drive.)
+  std::vector<VelocityDrive> makeVelocityDrives(mjSpec *spec) const
+  {
+    std::vector<VelocityDrive> drives;
+    for (mjsElement *e = mjs_firstElement(spec, mjOBJ_ACTUATOR); e; e = mjs_nextElement(spec, e))
+    {
+      mjsActuator *actuator = mjs_asActuator(e);
+      const double kv       = actuator->gainprm[0];
+      if (actuator->trntype != mjTRN_JOINT || actuator->gaintype != mjGAIN_FIXED || actuator->biastype != mjBIAS_AFFINE ||
+          !(kv > 0.0) || actuator->biasprm[0] != 0.0 || actuator->biasprm[1] != 0.0 || actuator->biasprm[2] != -kv)
+      {
+        continue;
+      }
+      const std::string joint_name = mjs_getString(actuator->target);
+      mjsElement       *joint_at   = mjs_findElement(spec, mjOBJ_JOINT, joint_name.c_str());
+      const mjsJoint   *joint      = joint_at ? mjs_asJoint(joint_at) : nullptr;
+      if (!joint || (joint->type != mjJNT_HINGE && joint->type != mjJNT_SLIDE)) { continue; }
+      const bool limited = actuator->forcelimited == mjLIMITED_TRUE ||
+                           (actuator->forcelimited == mjLIMITED_AUTO && actuator->forcerange[0] < actuator->forcerange[1]);
+      const double limit = limited ? std::min(-actuator->forcerange[0], actuator->forcerange[1]) : kNoForceLimit;
+      if (!(limit > 0.0)) { continue; }
+
+      VelocityDrive drive;
+      drive.actuator_name = mjs_getString(mjs_getName(e));
+      drive.tendon_name   = drive.actuator_name + "/velocity_drive";
+      mjsTendon *tendon   = mjs_addTendon(spec, nullptr);
+      mjs_setName(tendon->element, drive.tendon_name.c_str());
+      mjs_wrapJoint(tendon, joint_name.c_str(), 1.0);
+      tendon->frictionloss = limit;
+      // The softness that gives the gain is set once the model is there (resolveVelocityDrives);
+      // the actuator's own force goes.
+      drive.kv               = kv;
+      actuator->gainprm[0]   = 0.0;
+      actuator->biasprm[2]   = 0.0;
+      actuator->forcelimited = mjLIMITED_FALSE;
+      drives.push_back(drive);
+    }
+    return drives;
+  }
+
+  // The drives' places in the compiled model, and the softness of their rows. A row gives
+  //   force = (reference acceleration - acceleration) / R,   reference = (command - speed) B,
+  // so R = 1 / (kv dt) and B = 1 / dt make it kv (command - speed after the step). MuJoCo
+  // takes R as (1 - d) / d times the tendon's inverse inertia and B as 2 / (d timeconst),
+  // d being the impedance (kept by MuJoCo within 0.0001 and 0.9999, which is where a drive
+  // comes out softer or stiffer than its kv: a joint lighter than kv dt / 10000, or heavier
+  // than kv dt * 10000).
+  void resolveVelocityDrives(std::vector<VelocityDrive> drives)
+  {
+    const double dt = model_->opt.timestep;
+    drive_actuator_of_tendon.assign(static_cast<size_t>(model_->ntendon), -1);
+    drive_effort_.assign(static_cast<size_t>(model_->nv), 0.0);
+    for (VelocityDrive &drive : drives)
+    {
+      drive.actuator = mj_name2id(model_, mjOBJ_ACTUATOR, drive.actuator_name.c_str());
+      drive.tendon   = mj_name2id(model_, mjOBJ_TENDON, drive.tendon_name.c_str());
+      drive.dof      = model_->jnt_dofadr[model_->actuator_trnid[2 * drive.actuator]];
+      const int    t         = drive.tendon;
+      const double softness  = 1.0 / (drive.kv * dt);
+      const double impedance = std::clamp(1.0 / (1.0 + softness / model_->tendon_invweight0[t]), mjMINIMP, mjMAXIMP);
+      model_->tendon_solimp_fri[mjNIMP * t]     = impedance;
+      model_->tendon_solimp_fri[mjNIMP * t + 1] = impedance;
+      model_->tendon_solref_fri[mjNREF * t]     = 2.0 * dt / impedance;
+      model_->tendon_solref_fri[mjNREF * t + 1] = 1.0;
+      drive_actuator_of_tendon[static_cast<size_t>(t)] = drive.actuator;
+    }
+    velocity_drives_ = std::move(drives);
+    drive_model      = model_;
+    mjcb_control     = moveDriveReferences;
+  }
+
+  // What the drives pushed with in the step just made, for the joint states' effort.
+  void readDriveEfforts()
+  {
+    for (const VelocityDrive &drive : velocity_drives_) { drive_effort_[static_cast<size_t>(drive.dof)] = 0.0; }
+    for (int i = data_->ne; i < data_->ne + data_->nf; ++i)
+    {
+      if (data_->efc_type[i] != mjCNSTR_FRICTION_TENDON) { continue; }
+      const int a = drive_actuator_of_tendon[static_cast<size_t>(data_->efc_id[i])];
+      if (a >= 0) { drive_effort_[static_cast<size_t>(model_->jnt_dofadr[model_->actuator_trnid[2 * a]])] = data_->efc_force[i]; }
     }
   }
 
@@ -2319,6 +2450,8 @@ private:
   uint32_t       seed_{1};
   ConvertOptions options_;
   scene::SceneModel         scene_model_;         // the scenery of the world that is loaded
+  std::vector<VelocityDrive> velocity_drives_;    // of the model that runs
+  std::vector<double>       drive_effort_;        // for each degree of freedom, its velocity drive's force in the last step
   std::vector<int>          mover_mocap_;         // for each of its movers, the mocap body's number
   bool                      world_loaded_{true};  // false after /unload_world
   simulation_interfaces::msg::WorldResource current_world_;
