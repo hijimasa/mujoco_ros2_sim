@@ -1,6 +1,8 @@
 # mujoco_ros2_sim
 English | [日本語](README-ja.md)
 
+![Robots driven through ros2_control with a LiDAR and a camera, shapes only the sensors see, a magnetic guide sensor, a GNSS receiver among buildings, a servo model](doc/overview.gif)
+
 A [MuJoCo](https://github.com/google-deepmind/mujoco) simulator for ROS 2 (Humble). One node,
 `mujoco_sim_node`, puts robots given as URDF into a MuJoCo world through the
 [simulation_interfaces](https://github.com/ros-simulation/simulation_interfaces) services and
@@ -13,7 +15,7 @@ robot description, a launch file or a test written for that simulator runs again
 mostly unchanged.
 
 A workspace to try it in, with a robot to drive, is
-[MuJoCo_ROS2_sample](https://github.com/hijimasa/MuJoCo_ROS2_sample).
+[MuJoCo_ROS2_sample](https://github.com/hijimasa/MuJoCo_ROS2_sample); the scenes above are its demos.
 
 ## Packages
 

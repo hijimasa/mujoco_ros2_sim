@@ -1,6 +1,8 @@
 # mujoco_ros2_sim
 [English](README.md) | 日本語
 
+![ros2_control で走るロボットと LiDAR・カメラ、センサにだけ見える形状、磁気ガイドセンサ、ビル街の GNSS、サーボモデル](doc/overview.gif)
+
 [MuJoCo](https://github.com/google-deepmind/mujoco) を ROS 2（Humble）につなぐシミュレータ。ノード `mujoco_sim_node` が、
 [simulation_interfaces](https://github.com/ros-simulation/simulation_interfaces) のサービスで世界とロボット（URDF）を出し入れし、
 関節指令・関節状態・真値・`/clock`・センサを ROS のトピックで出す。
@@ -9,7 +11,7 @@
 [Unity_ROS2_Robot_Simulator](https://github.com/REACT-ROBOT/Unity_ROS2_Robot_Simulator) と同じなので、あちら用に書いたロボットの記述・
 launch・テストがほぼそのまま使える。
 
-ロボットを出して動かしてみるワークスペースは [MuJoCo_ROS2_sample](https://github.com/hijimasa/MuJoCo_ROS2_sample)。
+ロボットを出して動かしてみるワークスペースは [MuJoCo_ROS2_sample](https://github.com/hijimasa/MuJoCo_ROS2_sample)（上の動画はそのデモ）。
 
 ## パッケージ
 
