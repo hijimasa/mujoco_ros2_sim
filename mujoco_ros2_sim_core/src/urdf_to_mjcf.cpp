@@ -267,7 +267,8 @@ struct Converter
     }
     // Who meets whom: a robot's shapes (contype 2, conaffinity 1) meet the world and the
     // objects (contype 1, conaffinity 1), not each other -- neither within one robot, where
-    // wheels and body may overlap, nor between two robots (not done yet). Objects meet
+    // wheels and body may overlap, nor between two robots (mujoco_sim_node gives each robot
+    // bits of its own so that two robots do meet: collideWithOtherRobots). Objects meet
     // everything. They are in group 0, which the LiDARs see; a robot's own shapes are taken
     // out while its LiDARs scan (mujoco_sim_node).
     if (shapes.empty())

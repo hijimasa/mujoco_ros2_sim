@@ -77,7 +77,9 @@ ros2 launch mujoco_ros2_sim_core mujoco_sim.launch.py
 - ワールド（MJCF、`worlds/flat.xml`）に、URDF から変換したロボットを足して 1 つのモデルにする。
   スポーン・削除のたびに作り直し、関節とアクチュエータの状態は名前で引き継ぐ。名前は `<ロボット名>/<URDF の名前>`。
 - 物理は 1000 Hz（`implicitfast`、楕円の摩擦錐、`impratio=10`）。壁時計に合わせて進め、100 ms を超える遅れは取り戻さない。
-- 可動関節のあるもの（ロボット）どうしは衝突しない。関節の無いもの（板・壁など）は床・ロボットと衝突する。
+- 可動関節のあるもの（ロボット）は、ほかのロボットとは衝突し、自分自身の形状どうしは衝突しない（車輪と車体が重なっていてよい）。
+  ロボットごとに衝突のビットを 1 つ割り当てている（30 個。31 台目からはビットを共有し、同じビットのロボットどうしはすり抜ける）。
+  `robot_collisions:=false` でロボットどうしも衝突させない。関節の無いもの（板・壁など）は床・ロボットと衝突する。
 - 変換だけ試すとき: `ros2 run mujoco_ros2_sim_core urdf_to_mjcf [--one-hull] <world.xml> <robot.urdf | mesh.stl | mesh.obj> <名前> [x y z yaw [格子 m、0 でくさび]] > model.xml`
   （`--one-hull`: 衝突メッシュを分けない）
 
@@ -286,7 +288,7 @@ Unity シミュレータ用に作ったテープのコースや雑草の URDF �
 | トピック | `/clock`、ロボットごとに joint_states（50 Hz）・ground_truth（`PoseStamped`、50 Hz）・LiDAR・IMU・GNSS・磁気ガイド・カメラ。指令は `JointState` を受ける |
 | サービス | `/spawn_entity` `/delete_entity` `/get_entities` `/get_entity_state` `/set_entity_state` `/apply_link_wrench` `/get_contact_events` `/set_simulation_state` `/get_simulation_state` `/reset_simulation` `/step_simulation` `/load_world` `/unload_world` `/spawn_entities` `/get_spawnables` `/get_entities_states` `/get_entity_info` `/set_entity_info` `/get_entity_bounds` `/get_named_poses` `/get_named_pose_bounds` `/get_simulator_features` `/get_current_world` `/get_available_worlds`（simulation_interfaces 2.1.0 の 22 個全部と、`simulation_extra_interfaces` の 2 個） |
 | アクション | `/simulate_steps` |
-| パラメータ | `world`（必須）`realtime_factor` `start_paused` `joint_states_rate` `ground_truth_rate` `clock_rate` `seed` `velocity_kv` `position_kp` `position_dampratio` `effort_scale` `mesh_decomposition` `mesh_decomposition_max_hulls` `mesh_decomposition_resolution` `mesh_decomposition_min_ratio` `mesh_shell_thickness` `mesh_friction` `mesh_hfield_cell` `mesh_hfield_min_triangles` `step_simulation_dt` `servo_joint_side_scale` `simulation_resources` `depth_ray_scale` `contact_sensor_window` `extensions`。拡張のパラメータはそれぞれの README |
+| パラメータ | `world`（必須）`realtime_factor` `start_paused` `joint_states_rate` `ground_truth_rate` `clock_rate` `seed` `robot_collisions` `velocity_kv` `position_kp` `position_dampratio` `effort_scale` `mesh_decomposition` `mesh_decomposition_max_hulls` `mesh_decomposition_resolution` `mesh_decomposition_min_ratio` `mesh_shell_thickness` `mesh_friction` `mesh_hfield_cell` `mesh_hfield_min_triangles` `step_simulation_dt` `servo_joint_side_scale` `simulation_resources` `depth_ray_scale` `contact_sensor_window` `extensions`。拡張のパラメータはそれぞれの README |
 
 ### カメラ（`<sensor type="camera">`）
 

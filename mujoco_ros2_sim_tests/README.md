@@ -23,6 +23,7 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest src/mujoco_ros2_sim/mujoco_ro
 | `test_drives.py` | 本体の推力（40 N × スロットル 0.75 で 2 kg の箱が 1 秒に +2.59 m、重さと釣り合うスロットルで動かない、スロットルは 1 で切られる）と車体速度での駆動（空中の箱が 0.5 m/s で水平に動き、指令が 0.5 秒途切れると止まる） |
 | `test_mobile_robot.py` | 2 輪の移動ロボット（`urdf/rover.urdf`）: 関節 2 本、真値、IMU が重力だけを測ること、LiDAR が 3 m 先の壁を 2.9 m に見ること、車輪 2 rad/s × 2 秒で 0.1 × 4 = 0.4 m 直進、逆符号でその場旋回 1.0 rad |
 | `test_light_wheels.py` | 速度のドライブの利得に対して軽い車輪（1e-4 kg·m²、幅 20 mm）の小さな 2 輪ロボット（`urdf/small_rover.urdf`）: 車輪が指令 11.6 / 12.4 rad/s を ±0.01 rad/s で保つこと、逆符号 2 rad/s × 2 秒でその場旋回 2.0 rad（3 % 以内）、`<limit effort>` を 1/100 にすると力が上限に留まって加速が遅れ、それでも指令に届くこと |
+| `test_two_robots.py` | ロボット 2 台: 進む 1 台が、行く手に横向きに置いたもう 1 台をすり抜けず、押して動かすこと。どちらも自分の形状どうしでは弾かれず車輪で立っていること |
 | `test_scenarios.py` | `sim_test_utils/examples` のシナリオ 15 件（Unity 用に書かれたもの: 外力、接触と障害物、磁気ガイド、リセット、センサ専用の形状）をそのまま |
 
 ## 書き方

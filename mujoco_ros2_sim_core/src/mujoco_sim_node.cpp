@@ -225,6 +225,7 @@ struct Robot
   std::string              description;
   std::vector<std::string> tags;
   int        root_body{-1};
+  int        collision_slot{-1};            // which of the robots' collision bits is this one's (-1: not given yet)
   std::vector<int> qpos_adr, dof_adr;       // per model.joints
   std::vector<int> geoms, geom_groups;      // the robot's own shapes and the groups they are in
   std::map<std::string, int>         actuator;   // by URDF joint name
@@ -272,6 +273,7 @@ public:
     options_.effort_scale = declare_parameter<double>("effort_scale", options_.effort_scale);
     options_.servo_joint_side_scale = declare_parameter<double>("servo_joint_side_scale", options_.servo_joint_side_scale);
     options_.visuals          = declare_parameter<bool>("visuals", options_.visuals);
+    robot_collisions_         = declare_parameter<bool>("robot_collisions", true);
     options_.decompose_meshes = declare_parameter<bool>("mesh_decomposition", options_.decompose_meshes);
     options_.decomposition_max_hulls =
         static_cast<int>(declare_parameter<int>("mesh_decomposition_max_hulls", options_.decomposition_max_hulls));
@@ -544,6 +546,60 @@ private:
     return id;
   }
 
+  // Robots collide with each other, not with themselves. The model text gives every shape of
+  // a robot (an entity with joints) contype 2 and conaffinity 1: it meets the world and the
+  // objects (contype 1, conaffinity 1) and no robot's shape, its own included - within one
+  // robot wheels and body may overlap. Here each robot gets a bit of its own for contype and
+  // every bit but that one for conaffinity, so that its shapes meet those of every other
+  // robot and still not each other. There are 30 such bits (bit 0 is the world's): from the
+  // 31st robot on, bits are shared, and two robots with the same bit pass through each other.
+  void collideWithOtherRobots(Robot &robot)
+  {
+    if (!robot_collisions_) { return; }
+    const bool is_robot = std::any_of(robot.geoms.begin(), robot.geoms.end(), [this](int g) {
+      return model_->geom_contype[g] == 2 && model_->geom_conaffinity[g] == 1;
+    });
+    if (!is_robot) { return; }
+    if (robot.collision_slot < 0)
+    {
+      std::vector<int> users(30, 0);
+      for (const auto &r : robots_)
+      {
+        if (r.second->collision_slot >= 0) { ++users[static_cast<size_t>(r.second->collision_slot)]; }
+      }
+      robot.collision_slot = static_cast<int>(std::min_element(users.begin(), users.end()) - users.begin());
+      if (users[static_cast<size_t>(robot.collision_slot)] > 0)
+      {
+        RCLCPP_WARN(get_logger(), "'%s': more than 30 robots, it does not collide with those that share its collision bit",
+                    robot.model.name.c_str());
+      }
+    }
+    const int own = 1 << (1 + robot.collision_slot);
+    for (int g : robot.geoms)
+    {
+      if (model_->geom_contype[g] == 2 && model_->geom_conaffinity[g] == 1)
+      {
+        model_->geom_contype[g]     = own;
+        model_->geom_conaffinity[g] = 0x7fffffff & ~own;
+      }
+    }
+    // MuJoCo first sorts out pairs of bodies by what their shapes have together, which it
+    // worked out when the model was compiled.
+    std::set<int> bodies;
+    for (int g : robot.geoms) { bodies.insert(model_->geom_bodyid[g]); }
+    for (int b : bodies)
+    {
+      int contype = 0, conaffinity = 0;
+      for (int g = model_->body_geomadr[b]; g < model_->body_geomadr[b] + model_->body_geomnum[b]; ++g)
+      {
+        contype |= model_->geom_contype[g];
+        conaffinity |= model_->geom_conaffinity[g];
+      }
+      model_->body_contype[b]     = contype;
+      model_->body_conaffinity[b] = conaffinity;
+    }
+  }
+
   // The robot's places in the compiled model.
   void resolve(Robot &robot)
   {
@@ -559,6 +615,7 @@ private:
         robot.geom_groups.push_back(model_->geom_group[g]);
       }
     }
+    collideWithOtherRobots(robot);
     robot.qpos_adr.clear();
     robot.dof_adr.clear();
     for (const auto &joint : robot.model.joints)
@@ -2449,6 +2506,7 @@ private:
   double         realtime_factor_{1.0}, joint_states_rate_{50.0}, ground_truth_rate_{50.0}, clock_rate_{100.0};
   uint32_t       seed_{1};
   ConvertOptions options_;
+  bool           robot_collisions_{true};  // robots collide with each other (collideWithOtherRobots)
   scene::SceneModel         scene_model_;         // the scenery of the world that is loaded
   std::vector<VelocityDrive> velocity_drives_;    // of the model that runs
   std::vector<double>       drive_effort_;        // for each degree of freedom, its velocity drive's force in the last step
