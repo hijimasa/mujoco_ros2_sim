@@ -62,6 +62,24 @@ TEST(Commands, effortAloneIsTorqueControl)
   EXPECT_DOUBLE_EQ(model.command_timeout, 0.0);
 }
 
+TEST(Commands, driveWithoutDampingLeavesTheWheelFree)
+{
+  const std::string control = R"(<joint name="wheel_joint"><command_interface name="velocity"/></joint>)";
+  const std::string joint   = R"(<child link="wheel"/><axis xyz="0 0 1"/>)";
+  const auto with = [&](const std::string &drive) {
+    std::string text = urdf(control);
+    text.insert(text.find(joint) + joint.size(), drive);
+    return convertUrdf(text, "r", Pose()).actuators;
+  };
+  // No <drive>, or one with a damping: the velocity drive. A damping of 0 written out: no gain.
+  EXPECT_NE(with("").find("kv=\"100\""), std::string::npos) << with("");
+  EXPECT_NE(with(R"(<drive stiffness="0.0" damping="1.0e25"/>)").find("kv=\"100\""), std::string::npos);
+  EXPECT_NE(with(R"(<drive stiffness="0.0" damping="0.0"/>)").find("<velocity name=\"r/wheel_joint\" joint=\"r/wheel_joint\" kv=\"0\"/>"),
+            std::string::npos)
+      << with(R"(<drive stiffness="0.0" damping="0.0"/>)");
+  EXPECT_NE(with(R"(<drive stiffness="0.0"/>)").find("kv=\"100\""), std::string::npos);
+}
+
 TEST(Commands, effortLimitIsTheLesserOfTheTwoAsWritten)
 {
   const std::string limit = R"(<limit lower="-1" upper="1" effort="5" velocity="10"/>)";

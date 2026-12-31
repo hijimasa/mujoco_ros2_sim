@@ -93,6 +93,7 @@ ros2 launch mujoco_ros2_sim_core mujoco_sim.launch.py
 | `<collision_material>` の摩擦 | geom の摩擦。`combine="minimum"` は `priority="1"`（MuJoCo の既定は大きいほう） |
 | `<joint>` revolute / continuous / prismatic / fixed、`<dynamics>`、`<limit>` | hinge / slide、減衰、摩擦、範囲 |
 | `<ros2_control>` の `command_interface` | velocity → 速度のドライブ（kv = 100。「Unity シミュレータとの違い」の「速度指令のドライブは…」の項）、position → `<position kp=20000 dampratio=1>`。`<limit effort>` の上限は × π/180（Unity の単位に合わせた）。effort だけの関節はトルク指令（下の「トルク指令と指令の途絶」） |
+| velocity 指令の関節の `<drive stiffness="0" damping="0">` | 駆動しない（kv = 0。関節は自由に回り、指令は無視する）。Unity 用の URDF が受動輪をこう書く。ドライブを付けると、指令の来ない車輪が速度 0 を保つブレーキになる。`<drive>` が無い・減衰が 0 でない関節は上の行のまま |
 | position 指令の関節の `<drive stiffness damping>` | 剛性が `position_kp`（20000）より小さければ、その剛性と減衰の柔らかいサーボ（書かれた値のまま N·m/rad、N·m·s/rad）。それ以上は上の行のまま |
 | position 指令の関節の `<limit lower upper>` | 範囲の外の目標は範囲の端に丸める（MuJoCo の範囲は柔らかい拘束で、硬いサーボに範囲の外を目標にさせると押し越える。Unity の範囲は硬い） |
 | 指令する関節の `<limit velocity>` | 関節の速さの上限（Unity は `maxJointVelocity` にする）。velocity 指令はこの値で頭打ち、position 指令の目標はこの速さで近づける（一気に引っ張ると、操舵を 90° 動かす指令 1 つで機体が ±0.5 m 暴れた）。`<servo_model>` と effort の関節には掛けない |

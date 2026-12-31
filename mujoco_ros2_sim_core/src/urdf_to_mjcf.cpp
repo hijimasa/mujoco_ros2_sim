@@ -506,7 +506,17 @@ struct Converter
           }
           else if (commanded->second == "velocity")
           {
-            actuators << "    <velocity " << common << " kv=\"" << num(options.velocity_kv) << "\"/>\n";
+            // <drive stiffness="0" damping="0">: a drive that is written to push nothing, which
+            // is how a URDF of the Unity simulator makes a wheel passive while it keeps its
+            // command interface. With a gain here it would hold the wheel at the speed 0 of a
+            // command that never comes: a brake, and the robot drags the wheel along the floor.
+            const bool passive = drive && drive->Attribute("damping") && drive->DoubleAttribute("damping") == 0.0 &&
+                                 drive->DoubleAttribute("stiffness") == 0.0;
+            actuators << "    <velocity " << common << " kv=\"" << num(passive ? 0.0 : options.velocity_kv) << "\"/>\n";
+            if (passive)
+            {
+              out.notes.push_back("joint " + name + ": <drive> with no stiffness and no damping, left to turn freely");
+            }
           }
           else if (drive && drive->DoubleAttribute("stiffness") > 0.0 &&
                    drive->DoubleAttribute("stiffness") < options.position_kp)
