@@ -84,3 +84,63 @@ TEST(Picture, nameSortsByTime)
   EXPECT_EQ(a.substr(a.size() - 4), ".png");
   EXPECT_LT(a, b);
 }
+
+TEST(Panel, aFileIsSpawnedOrLoadedByItsExtension)
+{
+  EXPECT_EQ(fileKind("/a/robot.urdf"), FileKind::Entity);
+  EXPECT_EQ(fileKind("/a/Wall.STL"), FileKind::Entity);
+  EXPECT_EQ(fileKind("course.obj"), FileKind::Entity);
+  EXPECT_EQ(fileKind("/a/yard.sdf"), FileKind::World);
+  EXPECT_EQ(fileKind("/a/yard.world"), FileKind::World);
+  EXPECT_EQ(fileKind("scene.json"), FileKind::World);
+  EXPECT_EQ(fileKind("/a/robot.urdf.xacro"), FileKind::Other);
+  EXPECT_EQ(fileKind("/a.b/robot"), FileKind::Other);
+  EXPECT_EQ(fileKind(""), FileKind::Other);
+}
+
+TEST(Panel, anEntityIsNamedAfterItsFile)
+{
+  EXPECT_EQ(entityName("/a/b/rover.urdf", {}), "rover");
+  EXPECT_EQ(entityName("rover.urdf", {"rover"}), "rover_1");
+  EXPECT_EQ(entityName("/a/rover.urdf", {"rover", "rover_1", "other"}), "rover_2");
+  EXPECT_EQ(entityName("/a/my robot-2.urdf", {}), "my_robot_2");  // a name ROS takes in a topic
+  EXPECT_EQ(entityName("/a/3d.stl", {}), "entity_3d");
+  EXPECT_EQ(entityName("/a/.urdf", {}), "urdf");
+  EXPECT_EQ(entityName("/a/__x--y__.urdf", {}), "x_y");
+  EXPECT_EQ(entityName("/a/---.urdf", {}), "entity");
+}
+
+TEST(Panel, theFirstFreeMetreAlongX)
+{
+  EXPECT_EQ(freeSpot({}), (std::array<double, 2>{0.0, 0.0}));
+  EXPECT_EQ(freeSpot({{0.2, 0.3}}), (std::array<double, 2>{2.0, 0.0}));  // (1, 0) is 0.85 m from it
+  EXPECT_EQ(freeSpot({{0.0, 0.0}}), (std::array<double, 2>{1.0, 0.0}));
+  EXPECT_EQ(freeSpot({{0.0, 0.0}, {1.0, 0.0}, {2.5, 0.0}}), (std::array<double, 2>{4.0, 0.0}));  // 2 and 3 are within 1 m of 2.5
+  EXPECT_EQ(freeSpot({{0.0, 1.0}}), (std::array<double, 2>{0.0, 0.0}));  // 1 m away is free
+  std::vector<std::array<double, 2>> full;
+  for (int i = 0; i < 32; ++i) { full.push_back({static_cast<double>(i), 0.0}); }
+  EXPECT_EQ(freeSpot(full), (std::array<double, 2>{0.0, 0.0}));  // none free: the origin
+}
+
+TEST(Panel, aSlidersRange)
+{
+  SliderRange r = sliderRange(false, true, -90.0, 45.0, 10.0);
+  EXPECT_DOUBLE_EQ(r.low, -90.0);
+  EXPECT_DOUBLE_EQ(r.high, 45.0);
+  r = sliderRange(false, false, 0.0, 0.0, 700.0);  // a wheel: half a turn either way
+  EXPECT_DOUBLE_EQ(r.low, -180.0);
+  EXPECT_DOUBLE_EQ(r.high, 180.0);
+  r = sliderRange(true, false, 0.0, 0.0, 0.2);  // a sliding joint without limits: around where it is
+  EXPECT_DOUBLE_EQ(r.low, -0.3);
+  EXPECT_DOUBLE_EQ(r.high, 0.7);
+  r = sliderRange(true, true, 0.0, 0.4, 0.2);
+  EXPECT_DOUBLE_EQ(r.high, 0.4);
+}
+
+TEST(Panel, theEndOfALongText)
+{
+  EXPECT_EQ(endOf("short", 10), "short");
+  EXPECT_EQ(endOf("/a/long/path/robot.urdf", 13), "...robot.urdf");
+  EXPECT_EQ(endOf("/a/long/path/robot.urdf", 13).size(), 13u);
+  EXPECT_EQ(endOf("abcdef", 2), "ef");
+}

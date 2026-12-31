@@ -25,6 +25,7 @@
 #include <string>
 #include <vector>
 
+#include "mujoco_ros2_sim_core/overlay.hpp"
 #include "mujoco_ros2_sim_core/urdf_to_mjcf.hpp"
 
 namespace mujoco_sim
@@ -46,6 +47,8 @@ struct Simulation
   // The name a contact's other side goes by: the entity, "Plane" for the floor, or the
   // shape's name for the world's other shapes.
   std::function<std::string(int geom)> contact_name;
+  // What the sensors have to show to a window (overlay.hpp); the node's, never null in a call.
+  Overlay *overlay{nullptr};
 };
 
 class Extension

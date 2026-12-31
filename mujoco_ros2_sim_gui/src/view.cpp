@@ -1,6 +1,7 @@
 #include "mujoco_ros2_sim_gui/view.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <ctime>
@@ -49,10 +50,10 @@ std::string statusLine(const std::string &state, double sim_time, double factor,
 
 std::pair<std::string, std::string> helpText()
 {
-  return {"Space\nRight\nCtrl+R\nLeft drag\nRight drag\nWheel\nDouble click\nTab\nEsc\nF\nC\nG\nP\nH",
+  return {"Space\nRight\nCtrl+R\nLeft drag\nRight drag\nWheel\nDouble click\nTab\nEsc\nF\nC\nG\nP\nE\nDrop a file\nH",
           "play / pause\none step (paused)\nreset the state and the time\nturn the view\nmove the view (Shift: up and down)\n"
           "nearer / farther\nfollow that robot\nfollow the next robot\nstop following\nsee everything\n"
-          "collision shapes / what is seen\ngrid\nsave a picture\nthis help"};
+          "collision shapes / what is seen\ngrid\nsave a picture\npanel: spawn, entities, joints, sensors\nspawn it (URDF, mesh) or load it (world)\nthis help"};
 }
 
 Look lookAtAll(const std::vector<std::array<double, 3>> &points, double fovy_deg)
@@ -112,6 +113,94 @@ std::string pictureName(long long seconds_since_epoch, int number, const std::st
   std::snprintf(text, sizeof text, "mujoco_sim_%04d%02d%02d_%02d%02d%02d_%d.%s", local.tm_year + 1900, local.tm_mon + 1,
                 local.tm_mday, local.tm_hour, local.tm_min, local.tm_sec, number, extension.c_str());
   return text;
+}
+
+FileKind fileKind(const std::string &path)
+{
+  const size_t dot = path.rfind('.'), slash = path.rfind('/');
+  if (dot == std::string::npos || (slash != std::string::npos && dot < slash))
+  {
+    return FileKind::Other;
+  }
+  std::string extension = path.substr(dot + 1);
+  std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  if (extension == "urdf" || extension == "stl" || extension == "obj")
+  {
+    return FileKind::Entity;
+  }
+  if (extension == "json" || extension == "sdf" || extension == "world")
+  {
+    return FileKind::World;
+  }
+  return FileKind::Other;
+}
+
+std::string entityName(const std::string &path, const std::vector<std::string> &taken)
+{
+  const size_t slash = path.rfind('/');
+  std::string  stem  = slash == std::string::npos ? path : path.substr(slash + 1);
+  const size_t dot   = stem.rfind('.');
+  if (dot != std::string::npos && dot > 0)
+  {
+    stem.erase(dot);
+  }
+  // What ROS takes in a topic: letters, digits and single underscores, none at either end.
+  std::string plain;
+  for (char c : stem)
+  {
+    const bool keep = std::isalnum(static_cast<unsigned char>(c)) != 0;
+    if (keep || (!plain.empty() && plain.back() != '_'))
+    {
+      plain.push_back(keep ? c : '_');
+    }
+  }
+  while (!plain.empty() && plain.back() == '_')
+  {
+    plain.pop_back();
+  }
+  stem = plain;
+  if (stem.empty() || std::isdigit(static_cast<unsigned char>(stem.front())))
+  {
+    stem = "entity" + (stem.empty() ? std::string() : "_" + stem);
+  }
+  std::string name = stem;
+  for (int n = 1; std::find(taken.begin(), taken.end(), name) != taken.end(); ++n)
+  {
+    name = stem + "_" + std::to_string(n);
+  }
+  return name;
+}
+
+std::array<double, 2> freeSpot(const std::vector<std::array<double, 2>> &occupied)
+{
+  for (int i = 0; i < 32; ++i)
+  {
+    const bool free = std::none_of(occupied.begin(), occupied.end(),
+                                   [i](const std::array<double, 2> &p) { return std::hypot(p[0] - i, p[1]) < 1.0; });
+    if (free)
+    {
+      return {static_cast<double>(i), 0.0};
+    }
+  }
+  return {0.0, 0.0};
+}
+
+SliderRange sliderRange(bool sliding, bool limited, double low, double high, double now)
+{
+  if (limited && high > low)
+  {
+    return {low, high};
+  }
+  return sliding ? SliderRange{now - 0.5, now + 0.5} : SliderRange{-180.0, 180.0};
+}
+
+std::string endOf(const std::string &text, size_t most)
+{
+  if (text.size() <= most)
+  {
+    return text;
+  }
+  return most <= 3 ? text.substr(text.size() - most) : "..." + text.substr(text.size() - (most - 3));
 }
 
 }  // namespace mujoco_ros2_sim_gui

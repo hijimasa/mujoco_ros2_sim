@@ -60,4 +60,38 @@ LookFrom lookFrom(const std::array<double, 3> &eye, const std::array<double, 3> 
 // The name of a picture of the window taken at this time of the wall clock (local time).
 std::string pictureName(long long seconds_since_epoch, int number, const std::string &extension);
 
+// ---- the panel -----------------------------------------------------------------------------
+
+// What a file given to the window (dropped on it, or typed into the panel) is, by its
+// extension: something to spawn (a URDF, a mesh), a world to load, or neither.
+enum class FileKind
+{
+  Entity,
+  World,
+  Other,
+};
+FileKind fileKind(const std::string &path);
+
+// The name of an entity spawned from a file: the file's name without its extension (what is
+// no letter or digit made an underscore, as a name in a topic has to be), or that with _1,
+// _2 ... when it is taken.
+std::string entityName(const std::string &path, const std::vector<std::string> &taken);
+
+// Where an entity spawned from the window is put: the first of (0, 0), (1, 0) ... (31, 0)
+// that has nothing within 1 m of it; (0, 0) when none is free.
+std::array<double, 2> freeSpot(const std::vector<std::array<double, 2>> &occupied);
+
+// The range of a joint's slider, in what the slider shows (degrees, or metres for a sliding
+// joint): the joint's limits; without limits, half a turn either way, or 0.5 m either way of
+// where the joint is.
+struct SliderRange
+{
+  double low{-180.0}, high{180.0};
+};
+SliderRange sliderRange(bool sliding, bool limited, double low, double high, double now);
+
+// A text cut to at most 'most' characters, the end of it kept (a path's end says more than
+// its start): "...tion/robots/arm.urdf".
+std::string endOf(const std::string &text, size_t most);
+
 }  // namespace mujoco_ros2_sim_gui

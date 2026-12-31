@@ -11,6 +11,7 @@
   <depend>mujoco_ros2_sim_core</depend>
   <depend>pluginlib</depend>
   <depend>rclcpp</depend>
+  <depend>sensor_msgs</depend>
   <depend>simulation_interfaces</depend>
   <depend>tinyxml2_vendor</depend>
   <test_depend>ament_cmake_gtest</test_depend>

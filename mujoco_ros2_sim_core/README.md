@@ -44,6 +44,10 @@ MuJoCo 4.2.0 を ROS 2（Humble）につなぐノード `mujoco_sim_node`。Unit
 
 - パッケージ側は `find_package(mujoco_ros2_sim_core)` して `mujoco_sim::model` にリンクし、`pluginlib_export_plugin_description_file(mujoco_ros2_sim_core plugins.xml)` する
   （[mujoco_ros2_sim_sensors](../mujoco_ros2_sim_sensors/) が例）。
+- 呼び出しのたびに渡る `Simulation` には、モデルとデータのほかに `overlay`（[overlay.hpp](include/mujoco_ros2_sim_core/overlay.hpp)）がある。
+  センサが測ったものをウィンドウの絵に出すための受け渡し口で、拡張は「このセンサはこれを出せる」と申し出て（`offer`）、
+  見る側が選んだもの（`wanted`）だけ、点と線をワールド座標で置く（`put`）。見る側が無ければ何も置かれない。
+  **`Simulation` に項目が増えたので、別のリポジトリの拡張はこの版でビルドし直すこと。**
 - 拡張は「計算だけの部分（MuJoCo も ROS も知らない。単体テストはここ）」と「拡張の本体（MuJoCo のモデルと結びつける薄い層）」に分ける（`sensors` の GNSS と磁気ガイドはそうなっている。ほかのセンサはまだ 1 つのファイル）。
 - 推力と車体速度での駆動は拡張と同じ仕組みで書いてあるが、本体に入っていて、いつも有効（`src/drives_extension.cpp`。パラメータ `extensions` に依らない）。
 - `configure` 以外はシミュレーションのロックを取った状態で呼ばれる。自分のスレッド（パラメータの変更、メッセージの受信）から状態に触るときは、受け取ったロックを取る。
@@ -550,7 +554,8 @@ rclcpp は応答を 1 回だけ送り、クライアントの応答の受け口�
 - **起動直後から進む。** Unity は止まった状態で起動する。合わせるなら `start_paused:=true`。
 - **スポーンの名前が空なら URDF の `<robot name>` を使う。**
 - **LiDAR の雑音は指定どおりの白色。** Unity は光線ごとに時間で変わらないずれが加わる。
-- **画面は頼んだときだけ**（`gui:=true`、拡張 [mujoco_ros2_sim_gui](../mujoco_ros2_sim_gui/)）。Unity の GUI にあるスポーン・関節スライダ・センサの重ね描きは無い。
+- **画面は頼んだときだけ**（`gui:=true`、拡張 [mujoco_ros2_sim_gui](../mujoco_ros2_sim_gui/)）。Unity の GUI にあるスポーン・エンティティの一覧・関節スライダ・
+  LiDAR の点と GNSS の経路の重ね描きは、ウィンドウのパネル（`E`）にある。物を置いて編集する機能、カメラ画像の表示、設定の欄は無い（その README の「まだ無いもの」）。
 
 ## まだ無いもの
 

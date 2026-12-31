@@ -433,12 +433,14 @@ private:
     s.steps       = steps_;
     s.body_owners = &body_owner_;
     s.contact_name = [this](int geom) { return contactName(geom); };
+    s.overlay      = &overlay_;
     return s;
   }
 
   void forgetRobot(const std::string &name)
   {
     for (auto &extension : extensions_) { extension->robotRemoved(name); }
+    overlay_.forget(name);
   }
 
   // ---- the model ------------------------------------------------------------------------
@@ -2520,6 +2522,7 @@ private:
   // The loader before the extensions: it holds their code and has to outlive them.
   pluginlib::ClassLoader<Extension>       extension_loader_{"mujoco_ros2_sim_core", "mujoco_sim::Extension"};
   std::vector<std::shared_ptr<Extension>> extensions_;
+  mujoco_sim::Overlay                     overlay_;  // what the sensors show to a window
   std::vector<ActiveWrench> wrenches_;
   bool                      wrenches_applied_{false};  // xfrc_applied holds something to take away again
   std::vector<BodyOwner>    body_owner_;               // by body id

@@ -33,6 +33,7 @@ struct Lidar
   std::vector<mjtNum>                                          directions, distances;
   std::vector<int>                                             geoms;
   std::mt19937                                                 random;
+  std::string                                                  shown;  // its name in the overlay: "<robot>/<link>"
   rclcpp::Publisher<sensor_msgs::msg::LaserScan>::SharedPtr    publisher;
 };
 
@@ -283,6 +284,11 @@ public:
     {
       lidar.body  = mj_name2id(model_, mjOBJ_BODY, scoped(name, lidar.spec.link).c_str());
       lidar.every = stepsPer(model_, lidar.spec.rate_hz);
+      lidar.shown = scoped(name, lidar.spec.link);
+      if (overlay_)
+      {
+        overlay_->offer("lidar", lidar.shown);
+      }
     }
     for (auto &camera : robot.cameras)
     {
@@ -432,6 +438,7 @@ private:
     model_        = simulation.model;
     data_         = simulation.data;
     steps_        = simulation.steps;
+    overlay_      = simulation.overlay;
     owners_       = simulation.body_owners;
     contact_name_ = simulation.contact_name;
   }
@@ -668,6 +675,23 @@ private:
                                                                   : std::numeric_limits<float>::infinity();
     }
     lidar.publisher->publish(msg);
+
+    // For a window that wants them: the points the rays met, as they were measured.
+    if (overlay_ && overlay_->wanted("lidar", lidar.shown))
+    {
+      mujoco_sim::OverlayLayer layer;
+      layer.points.reserve(static_cast<size_t>(n));
+      for (int i = 0; i < n; ++i)
+      {
+        const double r = msg.ranges[static_cast<size_t>(i)];
+        if (std::isfinite(r))
+        {
+          layer.points.push_back({{origin[0] + r * lidar.directions[3 * i], origin[1] + r * lidar.directions[3 * i + 1],
+                                   origin[2] + r * lidar.directions[3 * i + 2]}});
+        }
+      }
+      overlay_->put("lidar", lidar.shown, std::move(layer));
+    }
   }
 
   // The contact sensors after a step: who touches each sensor's link now (another entity or
@@ -765,6 +789,7 @@ private:
   mjModel      *model_{nullptr};
   mjData       *data_{nullptr};
   long long     steps_{0};
+  mujoco_sim::Overlay *overlay_{nullptr};
   uint32_t      seed_{1};
   const std::vector<BodyOwner>        *owners_{nullptr};
   std::function<std::string(int geom)> contact_name_;

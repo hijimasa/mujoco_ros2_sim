@@ -38,6 +38,7 @@ struct Gnss
   bool                                                         hit_triggers{false};
   int                                                          body{-1};
   int                                                          every{1};
+  std::string                                                  shown;  // its name in the overlay: "<robot>/<link>"
   rclcpp::Publisher<sensor_msgs::msg::NavSatFix>::SharedPtr    fix_publisher;
 #ifdef MUJOCO_SIM_SENSORS_HAVE_GPS_MSGS
   rclcpp::Publisher<gps_msgs::msg::GPSFix>::SharedPtr          extended_fix_publisher;
@@ -162,6 +163,11 @@ public:
     {
       receiver.body  = mj_name2id(model_, mjOBJ_BODY, scoped(name, receiver.receiver->spec().link).c_str());
       receiver.every = stepsPer(model_, receiver.receiver->spec().rate_hz);
+      receiver.shown = scoped(name, receiver.receiver->spec().link);
+      if (overlay_ && receiver.receiver->sky())
+      {
+        overlay_->offer("gnss", receiver.shown);
+      }
     }
     }
   }
@@ -193,9 +199,10 @@ public:
 private:
   void take(const Simulation &simulation)
   {
-    model_ = simulation.model;
-    data_  = simulation.data;
-    steps_ = simulation.steps;
+    model_   = simulation.model;
+    data_    = simulation.data;
+    steps_   = simulation.steps;
+    overlay_ = simulation.overlay;
   }
 
   // One reading of a magnetic guide sensor. The bar's elements lie along the link's +y (the
@@ -241,6 +248,41 @@ private:
     guide.publisher->publish(msg);
   }
 
+  // For a window that wants it: the way of each satellite's signal to the antenna. In line of
+  // sight, a line towards the satellite; reflected, by the point it is reflected at; blocked,
+  // a short one.
+  void showSky(const Gnss &receiver, const gnss::Vec3 &antenna)
+  {
+    const gnss::SkyView *sky = receiver.receiver->sky();
+    if (!overlay_ || !sky || !overlay_->wanted("gnss", receiver.shown))
+    {
+      return;
+    }
+    const double far = 25.0, stub = 3.0;  // [m] drawn of a path that goes on to the satellite, and of a blocked one
+    const auto   along = [](const gnss::Vec3 &from, const gnss::Vec3 &direction, double length) {
+      return std::array<double, 3>{from[0] + length * direction[0], from[1] + length * direction[1], from[2] + length * direction[2]};
+    };
+    mujoco_sim::OverlayLayer layer;
+    for (const gnss::Satellite &satellite : sky->satellites)
+    {
+      const gnss::Vec3 towards = gnss::enuDirection(satellite.azimuth, satellite.elevation);  // east, north, up: the world's x, y, z
+      if (satellite.visibility == gnss::Visibility::LineOfSight)
+      {
+        layer.lines.push_back({antenna, along(antenna, towards, far), {0.25f, 0.95f, 0.35f, 1.0f}, 0.05});
+      }
+      else if (satellite.visibility == gnss::Visibility::Nlos)
+      {
+        layer.lines.push_back({antenna, satellite.reflection_point, {1.0f, 0.65f, 0.1f, 1.0f}, 0.16});
+        layer.lines.push_back({satellite.reflection_point, along(satellite.reflection_point, towards, far), {1.0f, 0.65f, 0.1f, 1.0f}, 0.16});
+      }
+      else if (satellite.visibility == gnss::Visibility::Blocked)
+      {
+        layer.lines.push_back({antenna, along(antenna, towards, stub), {0.8f, 0.2f, 0.2f, 0.45f}, 0.05});
+      }
+    }
+    overlay_->put("gnss", receiver.shown, std::move(layer));
+  }
+
   // One epoch of a GNSS receiver. The rays to the satellites (and, for the blocked ones, the
   // search for a reflected path) see what the LiDARs see, the robot's own shapes left out.
   void publishGnss(const Robot &robot, Gnss &receiver, const builtin_interfaces::msg::Time &stamp)
@@ -284,6 +326,7 @@ private:
 
     const gnss::Receiver &r        = *receiver.receiver;
     const gnss::Solution &solution = r.solution();
+    showSky(receiver, antenna);
     const double          variance = solution.horizontal_sigma * solution.horizontal_sigma;
 
     // NavSatFix cannot tell an RTK fix from an RTK float (both are GBAS_FIX): the grade is in
@@ -410,6 +453,7 @@ private:
   mjModel      *model_{nullptr};
   mjData       *data_{nullptr};
   long long     steps_{0};
+  mujoco_sim::Overlay *overlay_{nullptr};
   uint32_t      seed_{1};
   std::map<std::string, Robot> robots_;
   std::vector<mjtNum>          ray_directions_, ray_distances_, ray_normals_;  // of the GNSS receivers' rays
