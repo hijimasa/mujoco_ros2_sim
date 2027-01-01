@@ -53,6 +53,15 @@ set_target_properties(mujoco_ros2_sim_gui_view PROPERTIES POSITION_INDEPENDENT_C
 # The extension that mujoco_sim_node loads.
 add_library(mujoco_ros2_sim_gui_extension SHARED src/extension.cpp)
 target_link_libraries(mujoco_ros2_sim_gui_extension mujoco_ros2_sim_gui_view mujoco_sim::model glfw)
+# The cameras' pictures in the window are drawn with OpenGL's own calls (apt install libgl-dev);
+# without the library the window is built all the same, and shows no pictures.
+find_package(OpenGL QUIET)
+if(TARGET OpenGL::GL)
+  target_link_libraries(mujoco_ros2_sim_gui_extension OpenGL::GL)
+  target_compile_definitions(mujoco_ros2_sim_gui_extension PRIVATE MUJOCO_SIM_GUI_HAVE_GL)
+else()
+  message(WARNING "OpenGL was not found (libgl-dev): the window shows no camera pictures")
+endif()
 ament_target_dependencies(mujoco_ros2_sim_gui_extension pluginlib rclcpp sensor_msgs simulation_interfaces)
 if(PNG_FOUND)
   target_link_libraries(mujoco_ros2_sim_gui_extension PNG::PNG)
@@ -67,7 +76,7 @@ install(TARGETS mujoco_ros2_sim_gui_extension LIBRARY DESTINATION lib)
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_view test/test_view.cpp)
-  target_link_libraries(test_view mujoco_ros2_sim_gui_view)
+  target_link_libraries(test_view mujoco_ros2_sim_gui_view mujoco_sim::model)
 endif()
 
 ament_package()

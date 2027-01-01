@@ -6,6 +6,10 @@
 
 #include "mujoco_ros2_sim_gui/view.hpp"
 
+#include <cmath>
+
+#include "mujoco_ros2_sim_core/scene.hpp"
+
 using namespace mujoco_ros2_sim_gui;
 
 TEST(Pace, theRateTheTimeGoesAt)
@@ -143,4 +147,119 @@ TEST(Panel, theEndOfALongText)
   EXPECT_EQ(endOf("/a/long/path/robot.urdf", 13), "...robot.urdf");
   EXPECT_EQ(endOf("/a/long/path/robot.urdf", 13).size(), 13u);
   EXPECT_EQ(endOf("abcdef", 2), "ef");
+}
+
+TEST(Placed, theSizesAShapeCanHave)
+{
+  PlacedObject ball;
+  ball.kind = PlacedKind::Sphere;
+  ball.size = {0.4, 1.0, 2.0};
+  EXPECT_EQ(tidied(ball).size, (std::array<double, 3>{0.4, 0.4, 0.4}));
+  PlacedObject post;
+  post.kind = PlacedKind::Cylinder;
+  post.size = {0.2, 5.0, -1.5};
+  EXPECT_EQ(tidied(post).size, (std::array<double, 3>{0.2, 0.2, 1.5}));
+  PlacedObject box;
+  box.size = {0.0, 1.0, 2.0};
+  EXPECT_DOUBLE_EQ(tidied(box).size[0], 1e-3);
+}
+
+TEST(Placed, aUrdfFixedToTheWorld)
+{
+  PlacedObject post;
+  post.kind = PlacedKind::Cylinder;
+  post.size = {0.2, 0.2, 1.5};
+  const std::string urdf = placedUrdf("Cylinder_0", post);
+  EXPECT_NE(urdf.find("<robot name=\"Cylinder_0\">"), std::string::npos);
+  EXPECT_NE(urdf.find("<link name=\"world\"/>"), std::string::npos);
+  EXPECT_NE(urdf.find("<cylinder radius=\"0.1\" length=\"3\"/>"), std::string::npos);  // 0.2 across, twice 1.5 high
+  PlacedObject ball;
+  ball.kind = PlacedKind::Sphere;
+  EXPECT_NE(placedUrdf("Sphere_0", ball).find("<sphere radius=\"0.5\"/>"), std::string::npos);
+  EXPECT_NE(placedUrdf("Cube_0", PlacedObject()).find("<box size=\"1 1 1\"/>"), std::string::npos);
+}
+
+TEST(Placed, numbersAsTheyAreTyped)
+{
+  std::array<double, 3> v{};
+  EXPECT_TRUE(threeNumbers("1 0 0.5", v));
+  EXPECT_EQ(v, (std::array<double, 3>{1.0, 0.0, 0.5}));
+  EXPECT_TRUE(threeNumbers(" -1.5,2 , 3e-1 ", v));
+  EXPECT_EQ(v, (std::array<double, 3>{-1.5, 2.0, 0.3}));
+  EXPECT_TRUE(threeNumbers("2", v));
+  EXPECT_EQ(v, (std::array<double, 3>{2.0, 2.0, 2.0}));
+  EXPECT_FALSE(threeNumbers("1 2", v));
+  EXPECT_FALSE(threeNumbers("1 2 x", v));
+  EXPECT_FALSE(threeNumbers("", v));
+  EXPECT_EQ(threeText({1.0, -0.25, 0.5}), "1.00 -0.25 0.50");
+}
+
+TEST(Placed, aTurnThereAndBack)
+{
+  const std::array<double, 3> rpy = rpyOfQuat(quatOfRpy({10.0, -35.0, 120.0}));
+  EXPECT_NEAR(rpy[0], 10.0, 1e-9);
+  EXPECT_NEAR(rpy[1], -35.0, 1e-9);
+  EXPECT_NEAR(rpy[2], 120.0, 1e-9);
+  const std::array<double, 4> q = quatOfRpy({0.0, 0.0, 90.0});  // a quarter turn to the left
+  EXPECT_NEAR(q[0], std::sqrt(0.5), 1e-12);
+  EXPECT_NEAR(q[3], std::sqrt(0.5), 1e-12);
+}
+
+// What the panel saves is what /load_world reads: the same shapes at the same places.
+TEST(Placed, aSceneFileTheSimulatorReads)
+{
+  PlacedObject box;
+  box.xyz     = {2.0, -1.0, 0.25};
+  box.rpy_deg = {10.0, 20.0, 30.0};
+  box.size    = {1.0, 2.0, 0.5};
+  PlacedObject ball;
+  ball.kind = PlacedKind::Sphere;
+  ball.xyz  = {0.0, 3.0, 0.4};
+  ball.size = {0.8, 0.8, 0.8};
+  PlacedObject post;
+  post.kind    = PlacedKind::Cylinder;
+  post.xyz     = {-4.0, 0.0, 1.5};
+  post.rpy_deg = {0.0, 90.0, 0.0};
+  post.size    = {0.2, 0.2, 1.5};
+  mujoco_sim::scene::Scene scene;
+  std::string              error;
+  ASSERT_TRUE(mujoco_sim::scene::parseSceneJson(sceneJson({box, ball, post}), scene, error)) << error;
+  ASSERT_EQ(scene.objects.size(), 3u);
+  const PlacedObject all[3] = {box, ball, post};
+  for (int i = 0; i < 3; ++i)
+  {
+    const std::array<double, 4> q = quatOfRpy(all[i].rpy_deg);
+    double same = 0.0;
+    for (int k = 0; k < 3; ++k) { EXPECT_NEAR(scene.objects[i].pose.xyz[k], all[i].xyz[k], 1e-5) << i; }
+    for (int k = 0; k < 4; ++k) { same += q[k] * scene.objects[i].pose.quat[k]; }
+    EXPECT_NEAR(std::fabs(same), 1.0, 1e-6) << i;  // the same turn (a quaternion and its negative are one)
+  }
+  EXPECT_EQ(scene.objects[0].name, "Cube_0");
+  EXPECT_EQ(scene.objects[0].shape, mujoco_sim::scene::Shape::Box);
+  for (int k = 0; k < 3; ++k) { EXPECT_NEAR(scene.objects[0].size[k], box.size[k], 1e-6); }
+  EXPECT_EQ(scene.objects[1].shape, mujoco_sim::scene::Shape::Ellipsoid);
+  EXPECT_NEAR(scene.objects[1].size[0], 0.4, 1e-6);  // 0.8 across
+  EXPECT_EQ(scene.objects[2].shape, mujoco_sim::scene::Shape::Cylinder);
+  EXPECT_NEAR(scene.objects[2].size[0], 0.1, 1e-6);  // 0.2 across
+  EXPECT_NEAR(scene.objects[2].size[1], 1.5, 1e-6);  // half of 3 high
+  ASSERT_TRUE(mujoco_sim::scene::parseSceneJson(sceneJson({}), scene, error)) << error;
+  EXPECT_TRUE(scene.objects.empty());
+}
+
+TEST(Preview, aPictureMadeSmaller)
+{
+  EXPECT_EQ(previewSize(800, 600, 360, 270), (std::array<int, 2>{360, 270}));
+  EXPECT_EQ(previewSize(1920, 480, 360, 270), (std::array<int, 2>{360, 90}));
+  EXPECT_EQ(previewSize(160, 120, 360, 270), (std::array<int, 2>{160, 120}));  // not made larger
+  EXPECT_EQ(previewSize(0, 120, 360, 270), (std::array<int, 2>{0, 0}));
+  // 4 x 2, the top row red and the bottom row blue: at 2 x 2 the first row drawn is the blue one.
+  std::vector<unsigned char> picture;
+  for (int i = 0; i < 4; ++i) { picture.insert(picture.end(), {255, 0, 0}); }
+  for (int i = 0; i < 4; ++i) { picture.insert(picture.end(), {0, 0, 255}); }
+  const std::vector<unsigned char> small = resized(picture, 4, 2, 2, 2);
+  ASSERT_EQ(small.size(), 12u);
+  EXPECT_EQ(small[2], 255);
+  EXPECT_EQ(small[0], 0);
+  EXPECT_EQ(small[6], 255);
+  EXPECT_TRUE(resized(picture, 4, 3, 2, 2).empty());  // fewer pixels than it says
 }

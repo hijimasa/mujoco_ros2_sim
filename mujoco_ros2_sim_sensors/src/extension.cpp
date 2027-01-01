@@ -86,6 +86,7 @@ struct Camera
   std::vector<float>                                               ray_right, ray_up;
   rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr            depth_publisher;
   rclcpp::Publisher<sensor_msgs::msg::CameraInfo>::SharedPtr       depth_info_publisher;
+  std::string                                                      shown;  // "<robot>/<link>": what a window knows it by
 };
 
 struct Robot
@@ -294,6 +295,19 @@ public:
     {
       camera.id    = mj_name2id(model_, mjOBJ_CAMERA, scoped(name, camera.spec.link).c_str());
       camera.every = stepsPer(model_, camera.spec.rate_hz);
+      camera.shown = scoped(name, camera.spec.link);
+      if (overlay_)
+      {
+        // To a window: the picture of a camera that gives one, the points of one that gives depth.
+        if (camera.spec.kind != CameraSpec::Kind::Depth)
+        {
+          overlay_->offer("camera", camera.shown);
+        }
+        if (camera.spec.kind == CameraSpec::Kind::Depth || camera.spec.kind == CameraSpec::Kind::Rgbd)
+        {
+          overlay_->offer("depth", camera.shown);
+        }
+      }
       if (camera.spec.kind == CameraSpec::Kind::Fisheye || camera.spec.kind == CameraSpec::Kind::Panorama)
       {
         CameraRenderer::reserve(model_, camera.fisheye.face_size, camera.fisheye.face_size);
@@ -572,6 +586,40 @@ private:
     }
     camera.depth_publisher->publish(msg);
     camera.depth_info_publisher->publish(cameraInfo(spec, msg.header));
+
+    // For a window that wants them: the points the rays met (every few of them when they are
+    // many: each is drawn as a shape), in the picture's colours when the camera gives one too.
+    if (overlay_ && overlay_->wanted("depth", camera.shown))
+    {
+      const int                stride = std::max(1, static_cast<int>(std::ceil(std::sqrt(n / 8000.0))));
+      const bool               coloured = spec.kind == CameraSpec::Kind::Rgbd &&
+                                          camera_pixels_.size() == static_cast<size_t>(3) * spec.width * spec.height;
+      mujoco_sim::OverlayLayer layer;
+      layer.point_size = 0.03;
+      for (int y = 0; y < rh; y += stride)
+      {
+        for (int x = 0; x < rw; x += stride)
+        {
+          const size_t i     = static_cast<size_t>(y) * rw + x;
+          const double reach = ray_distances_[i];
+          if (ray_geoms_[i] < 0 || reach < 0.0 || reach > spec.clip_far)
+          {
+            continue;
+          }
+          layer.points.push_back({{origin[0] + reach * ray_directions_[3 * i], origin[1] + reach * ray_directions_[3 * i + 1],
+                                   origin[2] + reach * ray_directions_[3 * i + 2]}});
+          if (coloured)
+          {
+            // The picture's first row is the top one; the rays' first row is the bottom one.
+            const int            row = spec.height - 1 - std::min(spec.height - 1, (2 * y + 1) * spec.height / (2 * rh));
+            const int            col = std::min(spec.width - 1, (2 * x + 1) * spec.width / (2 * rw));
+            const unsigned char *at  = camera_pixels_.data() + 3 * (static_cast<size_t>(row) * spec.width + col);
+            layer.point_colors.push_back({at[0] / 255.0f, at[1] / 255.0f, at[2] / 255.0f});
+          }
+        }
+      }
+      overlay_->put("depth", camera.shown, std::move(layer));
+    }
   }
 
   // One picture of a camera, with its geometry. The camera sees the <visual> shapes, the
@@ -597,6 +645,14 @@ private:
       // Worth a look: with "llvmpipe" the pictures are drawn by the CPU, which is slow.
       camera_device_reported_ = true;
       RCLCPP_INFO(node_->get_logger(), "the cameras' pictures are drawn by %s", renderer_.device().c_str());
+    }
+    if (overlay_ && overlay_->wanted("camera", camera.shown))
+    {
+      mujoco_sim::OverlayLayer layer;
+      layer.image_width  = spec.width;
+      layer.image_height = spec.height;
+      layer.image        = camera_pixels_;
+      overlay_->put("camera", camera.shown, std::move(layer));
     }
     std_msgs::msg::Header header;
     header.stamp    = stamp;

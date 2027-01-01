@@ -293,7 +293,17 @@ Unity シミュレータ用に作ったテープのコースや雑草の URDF �
 | トピック | `/clock`、ロボットごとに joint_states（50 Hz）・ground_truth（`PoseStamped`、50 Hz）・LiDAR・IMU・GNSS・磁気ガイド・カメラ。指令は `JointState` を受ける |
 | サービス | `/spawn_entity` `/delete_entity` `/get_entities` `/get_entity_state` `/set_entity_state` `/apply_link_wrench` `/get_contact_events` `/set_simulation_state` `/get_simulation_state` `/reset_simulation` `/step_simulation` `/load_world` `/unload_world` `/spawn_entities` `/get_spawnables` `/get_entities_states` `/get_entity_info` `/set_entity_info` `/get_entity_bounds` `/get_named_poses` `/get_named_pose_bounds` `/get_simulator_features` `/get_current_world` `/get_available_worlds`（simulation_interfaces 2.1.0 の 22 個全部と、`simulation_extra_interfaces` の 2 個） |
 | アクション | `/simulate_steps` |
-| パラメータ | `world`（必須）`realtime_factor` `start_paused` `joint_states_rate` `ground_truth_rate` `clock_rate` `seed` `robot_collisions` `velocity_kv` `position_kp` `position_dampratio` `effort_scale` `mesh_decomposition` `mesh_decomposition_max_hulls` `mesh_decomposition_resolution` `mesh_decomposition_min_ratio` `mesh_shell_thickness` `mesh_friction` `mesh_hfield_cell` `mesh_hfield_min_triangles` `step_simulation_dt` `servo_joint_side_scale` `simulation_resources` `depth_ray_scale` `contact_sensor_window` `extensions`。拡張のパラメータはそれぞれの README |
+| パラメータ | `world`（必須）`realtime_factor` `start_paused` `joint_states_rate` `ground_truth_rate` `clock_rate` `seed` `robot_collisions` `velocity_kv` `position_kp` `position_dampratio` `effort_scale` `mesh_decomposition` `mesh_decomposition_max_hulls` `mesh_decomposition_resolution` `mesh_decomposition_min_ratio` `mesh_shell_thickness` `mesh_friction` `mesh_hfield_cell` `mesh_hfield_min_triangles` `step_simulation_dt` `solver_iterations` `ground` `lights` `servo_joint_side_scale` `simulation_resources` `depth_ray_scale` `contact_sensor_window` `extensions`。拡張のパラメータはそれぞれの README |
+
+- **動作中に変えられるパラメータ**（`ros2 param set /mujoco_sim <名前> <値>`。ウィンドウのパネルの Settings も同じものを設定する）:
+  | パラメータ | 既定 | |
+  |---|---|---|
+  | `realtime_factor` | 1.0 | 壁時計に対する速さの目標（0 より大きい数） |
+  | `solver_iterations` | 0 | ソルバの反復の上限。0 はワールドファイルの値（`<option iterations>`、MuJoCo の既定は 100）。0〜1000 |
+  | `ground` | `true` | `false` でワールド自身の平面（床）を無くす: 物は載らず、光線は当たらず、カメラに写らない。`/load_world` で読んだ物とスポーンした物は残る |
+  | `lights` | `true` | `false` でワールドの光源を消す（カメラの絵が暗くなる。`<headlight>` の全体を照らす光は残る） |
+  - モデルを組み直しても（スポーン・削除）設定は保たれる。ほかのパラメータは起動時に読むだけ。
+  - 床を無くしているあいだに落ちた物は、床を戻すと床の下から押し出されて飛ぶ。戻す前に `/reset_simulation`。
 
 ### カメラ（`<sensor type="camera">`）
 
@@ -555,7 +565,8 @@ rclcpp は応答を 1 回だけ送り、クライアントの応答の受け口�
 - **スポーンの名前が空なら URDF の `<robot name>` を使う。**
 - **LiDAR の雑音は指定どおりの白色。** Unity は光線ごとに時間で変わらないずれが加わる。
 - **画面は頼んだときだけ**（`gui:=true`、拡張 [mujoco_ros2_sim_gui](../mujoco_ros2_sim_gui/)）。Unity の GUI にあるスポーン・エンティティの一覧・関節スライダ・
-  LiDAR の点と GNSS の経路の重ね描きは、ウィンドウのパネル（`E`）にある。物を置いて編集する機能、カメラ画像の表示、設定の欄は無い（その README の「まだ無いもの」）。
+  センサの重ね描き（LiDAR の点、GNSS の経路、深度の点、カメラの画像）・箱や球を置いて編集して保存・設定の欄は、ウィンドウのパネル（`E`）にある。
+  無いのは光源を置くことなど（その README の「まだ無いもの」）。
 
 ## まだ無いもの
 

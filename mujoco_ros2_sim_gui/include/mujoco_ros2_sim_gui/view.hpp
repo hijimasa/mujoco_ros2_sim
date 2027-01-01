@@ -94,4 +94,50 @@ SliderRange sliderRange(bool sliding, bool limited, double low, double high, dou
 // its start): "...tion/robots/arm.urdf".
 std::string endOf(const std::string &text, size_t most);
 
+// ---- objects placed from the panel -----------------------------------------------------------
+
+// A box, a ball or a cylinder placed from the panel, as the Unity simulator's GUI places them:
+// its middle at xyz in the world [m], turned by roll, pitch and yaw [degrees], and a size that
+// is Unity's scale along the object's x, y and z: a Cube's edges [m]; a Sphere 'size' across
+// (one number: the three are kept the same); a Cylinder 'size x' across and twice 'size z'
+// high, along its z (x and y are kept the same).
+enum class PlacedKind
+{
+  Cube,
+  Sphere,
+  Cylinder,
+};
+struct PlacedObject
+{
+  PlacedKind            kind{PlacedKind::Cube};
+  std::array<double, 3> xyz{0.0, 0.0, 0.5};
+  std::array<double, 3> rpy_deg{0.0, 0.0, 0.0};
+  std::array<double, 3> size{1.0, 1.0, 1.0};
+};
+// "Cube", "Sphere", "Cylinder": the first part of the object's name, and its type in a scene file.
+std::string placedKindName(PlacedKind kind);
+// The object with a size it can have: nothing smaller than a millimetre, a Sphere's three
+// the same (the first), a Cylinder's x and y the same (the first).
+PlacedObject tidied(PlacedObject object);
+// The object as a URDF fixed to the world (the root link is "world"): where it is spawned it stays.
+std::string placedUrdf(const std::string &name, const PlacedObject &object);
+// Roll, pitch, yaw [degrees] as a quaternion (w, x, y, z), and back.
+std::array<double, 4> quatOfRpy(const std::array<double, 3> &rpy_deg);
+std::array<double, 3> rpyOfQuat(const std::array<double, 4> &quat);
+// Three numbers as they are typed ("1 0 0.5", "1, 0, 0.5"; one number alone is taken three
+// times), and as they are shown ("1.00 0.00 0.50").
+bool        threeNumbers(const std::string &text, std::array<double, 3> &numbers);
+std::string threeText(const std::array<double, 3> &numbers);
+// The objects as a scene file of the Unity simulator (its coordinates: x right, y up, z
+// ahead), which /load_world and the panel's Load read.
+std::string sceneJson(const std::vector<PlacedObject> &objects);
+
+// ---- pictures in the window --------------------------------------------------------------------
+
+// The size a camera's picture is shown at: as large as fits 'most_width' by 'most_height'
+// without growing, its proportions kept.
+std::array<int, 2> previewSize(int width, int height, int most_width, int most_height);
+// The picture (rgb, the top row first) at another size and the bottom row first, as it is drawn.
+std::vector<unsigned char> resized(const std::vector<unsigned char> &rgb, int width, int height, int to_width, int to_height);
+
 }  // namespace mujoco_ros2_sim_gui

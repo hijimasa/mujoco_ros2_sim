@@ -3,9 +3,11 @@
 // What is in it: the world and the robots as the cameras see them, from a camera moved with
 // the mouse; a grid on the ground; one line of status at the foot; a handful of keys (H
 // lists them); and, when asked for (E), a panel at the left: play and pause, a file to spawn
-// or a world to load, the entities, the joints of the one chosen as sliders, and what its
-// sensors measure drawn into the picture (a LiDAR's points, the paths of the satellites'
-// signals). A file dropped on the window is spawned or loaded as well. The simulation does
+// or a world to load, boxes, balls and cylinders to place and to save as a scene, the
+// entities, the joints of the one chosen as sliders, what its sensors measure drawn into the
+// picture (a LiDAR's points, the paths of the satellites' signals, a depth camera's points,
+// a camera's picture), and a few settings of the simulation. A file dropped on the window is
+// spawned or loaded as well. The simulation does
 // not wait for the window: the window takes the simulation's lock only to gather what it draws.
 //
 // Parameters (the window is not shown unless asked for):
@@ -14,6 +16,8 @@
 //   gui_width, gui_height   the window's size when it opens [pixels]
 //   gui_picture  set to a path while the node runs: the next frame is saved there (PNG)
 //   gui_panel    true: the panel is open (as with E). It can be set while the node runs.
+//   gui_fps      the most frames a second the window draws; 0 (the default): as the display
+//                asks for them. It can be set while the node runs.
 //   gui_camera   where the view starts: [eye x, y, z, looked-at x, y, z] in the world [m].
 //                Empty (the default): the origin from 6 m, and the first robot brought into
 //                the picture. It can be set while the node runs.
@@ -27,7 +31,13 @@
 // and the state on the status line is what /get_simulation_state says (asked five times a
 // second: an extension is not told of it, and it cannot be told from the time alone - one
 // step by hand moves the time as well).
+#ifdef MUJOCO_SIM_GUI_HAVE_GL
+#define GL_GLEXT_PROTOTYPES  // glUseProgram, glActiveTexture: newer than the GL header's own
+#endif
 #include <GLFW/glfw3.h>
+#ifdef MUJOCO_SIM_GUI_HAVE_GL
+#include <GL/glext.h>
+#endif
 
 #include <mujoco/mujoco.h>
 
@@ -40,6 +50,7 @@
 #include <simulation_interfaces/srv/get_spawnables.hpp>
 #include <simulation_interfaces/srv/load_world.hpp>
 #include <simulation_interfaces/srv/reset_simulation.hpp>
+#include <simulation_interfaces/srv/set_entity_state.hpp>
 #include <simulation_interfaces/srv/set_simulation_state.hpp>
 #include <simulation_interfaces/srv/spawn_entity.hpp>
 #include <simulation_interfaces/srv/step_simulation.hpp>
@@ -54,18 +65,24 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
+
+#include <unistd.h>
 
 #ifdef MUJOCO_SIM_GUI_HAVE_PNG
 #include <png.h>
 #endif
 
 #include "mujoco_ros2_sim_core/extension.hpp"
+#include "mujoco_ros2_sim_core/scene.hpp"
 #include "mujoco_ros2_sim_gui/view.hpp"
 
 namespace mujoco_ros2_sim_gui
@@ -80,6 +97,7 @@ using simulation_interfaces::srv::LoadWorld;
 using simulation_interfaces::srv::SpawnEntity;
 using simulation_interfaces::srv::UnloadWorld;
 using simulation_interfaces::srv::ResetSimulation;
+using simulation_interfaces::srv::SetEntityState;
 using simulation_interfaces::srv::SetSimulationState;
 using simulation_interfaces::srv::StepSimulation;
 
@@ -107,6 +125,8 @@ public:
     record_fps_ = node.declare_parameter<double>("gui_record_fps", 30.0);
     record_dir_ = node.declare_parameter<std::string>("gui_record_dir", "");
     panel_wanted_ = node.declare_parameter<bool>("gui_panel", false);
+    fps_wanted_   = static_cast<int>(node.declare_parameter<int>("gui_fps", 0));
+    move_client_  = node.create_client<SetEntityState>("/set_entity_state");
     spawn_client_      = node.create_client<SpawnEntity>("/spawn_entity");
     delete_client_     = node.create_client<DeleteEntity>("/delete_entity");
     load_client_       = node.create_client<LoadWorld>("/load_world");
@@ -126,6 +146,15 @@ public:
         else if (p.get_name() == "gui_panel" && p.get_type() == rclcpp::ParameterType::PARAMETER_BOOL)
         {
           panel_wanted_ = p.as_bool();
+        }
+        else if (p.get_name() == "gui_fps" && p.get_type() == rclcpp::ParameterType::PARAMETER_INTEGER)
+        {
+          fps_wanted_ = static_cast<int>(std::clamp<long>(p.as_int(), 0, 1000));
+        }
+        else if (p.get_name() == "realtime_factor" || p.get_name() == "solver_iterations" || p.get_name() == "ground" ||
+                 p.get_name() == "lights")
+        {
+          panel_stale_ = true;  // the panel shows them
         }
         else if (p.get_name() == "gui_picture" && p.get_type() == rclcpp::ParameterType::PARAMETER_STRING)
         {
@@ -213,6 +242,37 @@ private:
     mjtNum      value{0.0};  // the slider's
     double      actual{0.0};
   };
+  // An object placed from the panel (a box, a ball, a cylinder): what it was made with.
+  struct Placed
+  {
+    PlacedObject object;
+    bool         seen{false};  // it is among the entities (not before the simulator has put it there)
+  };
+  // A camera's picture as it is drawn into the window.
+  struct Preview
+  {
+    std::string                label;
+    int                        width{0}, height{0};
+    std::vector<unsigned char> rgb;  // the bottom row first
+  };
+  // A file asked for with the desktop's own dialog, which runs beside the window.
+  struct Chosen
+  {
+    std::mutex  lock;
+    bool        done{false};
+    std::string path;
+  };
+  // What is written with the keys.
+  enum Written
+  {
+    kSpawnPath = 0,
+    kWorldPath,
+    kScenePath,
+    kPosition,
+    kRotation,
+    kSize,
+    kWritten,
+  };
   // Something a sensor of the entity chosen can show: its check box.
   struct SensorRow
   {
@@ -228,6 +288,11 @@ private:
     Step,
     Reset,
     Write,
+    Browse,
+    Place,
+    SaveScene,
+    LoadScene,
+    Setting,
     Spawn,
     SpawnListed,
     LoadWorld,
@@ -254,9 +319,11 @@ private:
     kSimulation = 0,
     kSpawn,
     kWorld,
+    kObjects,
     kEntities,
     kJoints,
     kSensors,
+    kSettings,
     kSections,
   };
 
@@ -333,6 +400,10 @@ private:
     }
     glfwMakeContextCurrent(window_);
     glfwSwapInterval(1);
+    fps_        = 0;
+    frame_at_   = 0.0;
+    counted_at_ = glfwGetTime();
+    counted_    = 0;
     glfwSetWindowUserPointer(window_, this);
     glfwSetKeyCallback(window_, [](GLFWwindow *w, int key, int, int action, int mods) {
       static_cast<GuiExtension *>(glfwGetWindowUserPointer(w))->onKey(key, action, mods);
@@ -414,6 +485,12 @@ private:
       return;
     }
     const mjrRect window = {0, 0, width, height};
+    pace();
+    takeChosen();
+    if (panel_wanted_ && panel_stale_)
+    {
+      settingsNow();  // before the simulation's lock is taken: see there
+    }
     if (panel_ != panel_wanted_)
     {
       panel_       = panel_wanted_;
@@ -485,15 +562,21 @@ private:
       mjr_rectangle(ui_state_.rect[1], ui_.color.master[0], ui_.color.master[1], ui_.color.master[2], 1.0f);
     }
     mjr_render(viewport, &scene_, &context_);
+    drawPoints();
+    drawPreviews(viewport);
     pace_.frame(glfwGetTime(), time);
     askState();
     const int         state  = state_;
-    const std::string status = statusLine(state == SimulationState::STATE_PLAYING    ? "playing"
+    std::string       status = statusLine(state == SimulationState::STATE_PLAYING    ? "playing"
                                           : state == SimulationState::STATE_PAUSED   ? "paused"
                                           : state == SimulationState::STATE_STOPPED  ? "stopped"
                                           : state == SimulationState::STATE_NO_WORLD ? "no world"
                                                                                      : "",
                                           time, pace_.factor(), followed_, collision_shapes_);
+    if (panel_ && frames_per_second_ > 0)
+    {
+      status += "   " + std::to_string(frames_per_second_) + " fps";
+    }
     mjr_overlay(mjFONT_NORMAL, mjGRID_BOTTOMLEFT, viewport, status.c_str(), nullptr, &context_);
     if (help_)
     {
@@ -506,7 +589,10 @@ private:
     }
     if (writing_)
     {
-      const std::string text = "File: " + endOf(*writing_, 100) + "_\nEnter: done   Esc: as it was   Ctrl+V: paste   Ctrl+U: empty";
+      static const char *const what[kWritten] = {"File", "World", "Scene file", "Position x y z [m]", "Turn roll pitch yaw [deg]",
+                                                 "Size x y z (one number: all three)"};
+      const std::string text = std::string(what[writing_what_]) + ": " + endOf(*writing_, 100) +
+                               "_\nEnter: done   Esc: as it was   Ctrl+V: paste   Ctrl+U: empty";
       mjr_overlay(mjFONT_NORMAL, mjGRID_TOPLEFT, viewport, text.c_str(), nullptr, &context_);
     }
     const std::string notice = noticeNow();
@@ -714,7 +800,24 @@ private:
       selected_.clear();
       panel_stale_ = true;
     }
+    for (auto it = placed_.begin(); it != placed_.end();)
+    {
+      const bool there = std::any_of(entities_.begin(), entities_.end(), [&it](const Entity &e) { return e.name == it->first; });
+      if (there != it->second.seen)
+      {
+        panel_stale_ = true;
+      }
+      if (!there && it->second.seen)
+      {
+        it = placed_.erase(it);  // deleted
+        continue;
+      }
+      it->second.seen = there;
+      ++it;
+    }
     shown_.clear();
+    previews_.clear();
+    const mjrRect &picture = ui_state_.rect[2];
     if (overlay_)
     {
       if (overlay_->offers() != offers_)
@@ -736,9 +839,29 @@ private:
       }
       for (const auto &layer : overlay_->layers())
       {
-        for (const auto &point : layer.second.points)
+        const bool coloured = layer.second.point_colors.size() == layer.second.points.size();
+        for (size_t i = 0; i < layer.second.points.size(); ++i)
         {
-          shown_.push_back({point.at, layer.second.point_rgba, layer.second.point_size});
+          std::array<float, 4> rgba = layer.second.point_rgba;
+          if (coloured)
+          {
+            std::copy(layer.second.point_colors[i].begin(), layer.second.point_colors[i].end(), rgba.begin());
+          }
+          shown_.push_back({layer.second.points[i].at, rgba, layer.second.point_size});
+        }
+        if (layer.second.image_width > 0 && previews_.size() < 6)
+        {
+          const std::array<int, 2> size = previewSize(layer.second.image_width, layer.second.image_height,
+                                                      std::min(360, picture.width / 3), std::min(270, picture.height / 3));
+          Preview preview;
+          preview.label  = layer.first.second;
+          preview.width  = size[0];
+          preview.height = size[1];
+          preview.rgb    = resized(layer.second.image, layer.second.image_width, layer.second.image_height, size[0], size[1]);
+          if (!preview.rgb.empty())
+          {
+            previews_.push_back(std::move(preview));
+          }
         }
         shown_lines_.insert(shown_lines_.end(), layer.second.lines.begin(), layer.second.lines.end());
       }
@@ -754,7 +877,7 @@ private:
   void buildPanel()
   {
     // What the user left open and how far down, kept.
-    int       open[kSections] = {mjSECT_OPEN, mjSECT_OPEN, mjSECT_CLOSED, mjSECT_OPEN, mjSECT_OPEN, mjSECT_OPEN};
+    int       open[kSections] = {mjSECT_OPEN, mjSECT_OPEN, mjSECT_CLOSED, mjSECT_CLOSED, mjSECT_OPEN, mjSECT_OPEN, mjSECT_OPEN, mjSECT_CLOSED};
     const int scroll          = ui_.scroll;
     for (int i = 0; i < ui_.nsect && i < kSections; ++i)
     {
@@ -772,7 +895,7 @@ private:
     {
       ui_.color.radio[c] = 0.5f * ui_.color.button[c];  // the rows are groups of one: plain, not lit
     }
-    not_chosen_[0] = not_chosen_[1] = -1;
+    std::fill(std::begin(not_chosen_), std::end(not_chosen_), -1);
     for (auto &actions : actions_)
     {
       actions.clear();
@@ -806,8 +929,9 @@ private:
       listed = spawnables_;
     }
     begin(kSpawn, "Spawn");
-    item(mjITEM_RADIO, "", 1, &not_chosen_[0], fileLabel(spawn_path_), {Do::Write, 0});
+    item(mjITEM_RADIO, "", 1, &not_chosen_[kSpawnPath], fileLabel(spawn_path_), {Do::Write, kSpawnPath});
     item(mjITEM_BUTTON, "Spawn", 1, nullptr, "", {Do::Spawn, 0});
+    item(mjITEM_BUTTON, "Browse", 1, nullptr, "", {Do::Browse, kSpawnPath});
     item(mjITEM_STATIC, "or drop a file", 1, nullptr, " ", {});
     for (size_t i = 0; i < listed.size() && i < 40; ++i)
     {
@@ -816,9 +940,31 @@ private:
     end();
 
     begin(kWorld, "World");
-    item(mjITEM_RADIO, "", 1, &not_chosen_[1], fileLabel(world_path_), {Do::Write, 1});
+    item(mjITEM_RADIO, "", 1, &not_chosen_[kWorldPath], fileLabel(world_path_), {Do::Write, kWorldPath});
     item(mjITEM_BUTTON, "Load", 1, nullptr, "", {Do::LoadWorld, 0});
     item(mjITEM_BUTTON, "Unload", 1, nullptr, "", {Do::UnloadWorld, 0});
+    item(mjITEM_BUTTON, "Browse", 1, nullptr, "", {Do::Browse, kWorldPath});
+    end();
+
+    // Boxes, balls and cylinders to place: where, how turned and how large is written into the
+    // three rows - of the one chosen among the entities when it was placed from here, and of
+    // the next one otherwise. What was placed is saved as a scene file, and read from one.
+    const auto        placed = placed_.find(selected_);
+    const bool        of_one = placed != placed_.end() && placed->second.seen;
+    const PlacedObject &edited = of_one ? placed->second.object : next_;
+    begin(kObjects, "Objects");
+    item(mjITEM_BUTTON, "Cube", 1, nullptr, "", {Do::Place, static_cast<int>(PlacedKind::Cube)});
+    item(mjITEM_BUTTON, "Sphere", 1, nullptr, "", {Do::Place, static_cast<int>(PlacedKind::Sphere)});
+    item(mjITEM_BUTTON, "Cylinder", 1, nullptr, "", {Do::Place, static_cast<int>(PlacedKind::Cylinder)});
+    item(mjITEM_STATIC, of_one ? rowLabel("of " + endOf(selected_, 30) + ":") : "of the next one placed:", 1, nullptr, " ", {});
+    item(mjITEM_RADIO, "", 1, &not_chosen_[kPosition], rowLabel("at    " + threeText(edited.xyz) + " m"), {Do::Write, kPosition});
+    item(mjITEM_RADIO, "", 1, &not_chosen_[kRotation], rowLabel("turn  " + threeText(edited.rpy_deg) + " deg"), {Do::Write, kRotation});
+    item(mjITEM_RADIO, "", 1, &not_chosen_[kSize], rowLabel("size  " + threeText(edited.size)), {Do::Write, kSize});
+    item(mjITEM_RADIO, "", 1, &not_chosen_[kScenePath], scene_path_.empty() ? "press to type a scene file" : rowLabel(scene_path_),
+         {Do::Write, kScenePath});
+    item(mjITEM_BUTTON, "Save", 1, nullptr, "", {Do::SaveScene, 0});
+    item(mjITEM_BUTTON, "Load", 1, nullptr, "", {Do::LoadScene, 0});
+    item(mjITEM_BUTTON, "Browse", 1, nullptr, "", {Do::Browse, kScenePath});
     end();
 
     // The entities, a row each (a radio group of one, which is as wide as the panel: a name is
@@ -920,11 +1066,26 @@ private:
     for (size_t i = 0; i < sensor_rows_.size(); ++i)
     {
       const std::string link = sensor_rows_[i].key.second.substr(prefix.size());
-      const std::string what = sensor_rows_[i].key.first == "lidar" ? " points" : sensor_rows_[i].key.first == "gnss" ? " gnss rays" : " " + sensor_rows_[i].key.first;
+      const std::string &kind = sensor_rows_[i].key.first;
+      const std::string  what = kind == "lidar" ? " points" : kind == "gnss" ? " gnss rays" : kind == "camera" ? " image" : kind == "depth" ? " depth points" : " " + kind;
       sensor_rows_[i].row = -1;
       item(mjITEM_RADIO, "", 1, &sensor_rows_[i].row, (sensor_rows_[i].on ? "[x] " : "[  ] ") + rowLabel(endOf(link, mjMAXUINAME - 7 - what.size()) + what),
            {Do::Sensor, static_cast<int>(i)});
     }
+    end();
+
+    // What of the simulation can be changed while it runs (the node's parameters), and of the window.
+    grid_on_ = grid_ ? 1 : 0;
+    char step[48];
+    std::snprintf(step, sizeof step, "step %.4g ms (%.0f Hz)", model_->opt.timestep * 1e3, 1.0 / model_->opt.timestep);
+    begin(kSettings, "Settings");
+    item(mjITEM_SLIDERNUM, "speed x", 1, &speed_, "0.1 10", {Do::Setting, 0});
+    item(mjITEM_SLIDERINT, "solver iter.", 1, &iterations_, "0 200", {Do::Setting, 1});
+    item(mjITEM_SLIDERINT, "max fps", 1, &fps_limit_, "0 240", {Do::Setting, 5});
+    item(mjITEM_CHECKINT, "Floor", 1, &floor_on_, "", {Do::Setting, 2});
+    item(mjITEM_CHECKINT, "Lights", 1, &lights_on_, "", {Do::Setting, 3});
+    item(mjITEM_CHECKINT, "Grid", 1, &grid_on_, "", {Do::Setting, 4});
+    item(mjITEM_STATIC, step, 1, nullptr, " ", {});
     end();
 
     mjui_resize(&ui_, &context_);
@@ -974,12 +1135,7 @@ private:
   {
     if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER || key == GLFW_KEY_ESCAPE)
     {
-      if (key == GLFW_KEY_ESCAPE)
-      {
-        *writing_ = before_;
-      }
-      writing_     = nullptr;
-      panel_stale_ = true;
+      written(key != GLFW_KEY_ESCAPE);
     }
     else if (key == GLFW_KEY_BACKSPACE && !writing_->empty())
     {
@@ -1009,6 +1165,22 @@ private:
         }
       }
     }
+  }
+
+  // The writing is over: kept (Enter, a press elsewhere) or as it was before (Esc). Numbers
+  // that were written are taken by the object they are of.
+  void written(bool kept)
+  {
+    if (!kept)
+    {
+      *writing_ = before_;
+    }
+    else if (writing_what_ >= kPosition)
+    {
+      takeNumbers();
+    }
+    writing_     = nullptr;
+    panel_stale_ = true;
   }
 
   void writingCharacter(unsigned int code)
@@ -1086,10 +1258,26 @@ private:
       case Do::Step: step(); break;
       case Do::Reset: reset(); break;
       case Do::Write:
-        writing_     = action.index == 0 ? &spawn_path_ : &world_path_;
+        writing_what_ = action.index;
+        if (action.index >= kPosition)
+        {
+          const auto          placed = placed_.find(selected_);
+          const PlacedObject &edited = placed != placed_.end() && placed->second.seen ? placed->second.object : next_;
+          numbers_ = threeText(action.index == kPosition ? edited.xyz : action.index == kRotation ? edited.rpy_deg : edited.size);
+          writing_ = &numbers_;
+        }
+        else
+        {
+          writing_ = action.index == kSpawnPath ? &spawn_path_ : action.index == kWorldPath ? &world_path_ : &scene_path_;
+        }
         before_      = *writing_;
         panel_stale_ = true;  // the row is not left lit
         break;
+      case Do::Browse: browse(action.index); break;
+      case Do::Place: place(static_cast<PlacedKind>(action.index)); break;
+      case Do::SaveScene: saveScene(); break;
+      case Do::LoadScene: loadScene(); break;
+      case Do::Setting: setting(action.index); break;
       case Do::Spawn: give(spawn_path_); break;
       case Do::SpawnListed:
       {
@@ -1153,6 +1341,387 @@ private:
         }
         break;
       default: break;
+    }
+  }
+
+  // ---- objects placed from the panel ------------------------------------------------------------
+
+  void spawnPlaced(const std::string &name, const PlacedObject &object)
+  {
+    auto request                              = std::make_shared<SpawnEntity::Request>();
+    request->name                             = name;
+    request->entity_resource.resource_string = placedUrdf(name, object);
+    setPose(request->initial_pose.pose, object);
+    call(spawn_client_, request, "place " + name, [](const SpawnEntity::Response &r) { return r.result; });
+  }
+
+  static void setPose(geometry_msgs::msg::Pose &pose, const PlacedObject &object)
+  {
+    const std::array<double, 4> q = quatOfRpy(object.rpy_deg);
+    pose.position.x    = object.xyz[0];
+    pose.position.y    = object.xyz[1];
+    pose.position.z    = object.xyz[2];
+    pose.orientation.w = q[0];
+    pose.orientation.x = q[1];
+    pose.orientation.y = q[2];
+    pose.orientation.z = q[3];
+  }
+
+  // A name no entity has: "Cube_0", "Cube_1", ... (the Unity simulator's names).
+  std::string placedName(PlacedKind kind) const
+  {
+    for (int n = 0;; ++n)
+    {
+      const std::string name = placedKindName(kind) + "_" + std::to_string(n);
+      if (!placed_.count(name) && std::none_of(entities_.begin(), entities_.end(), [&name](const Entity &e) { return e.name == name; }))
+      {
+        return name;
+      }
+    }
+  }
+
+  // One more object, with what the three rows say of the next one.
+  void place(PlacedKind kind)
+  {
+    PlacedObject object = next_;
+    object.kind         = kind;
+    object              = tidied(object);
+    const std::string name = placedName(kind);
+    placed_[name]          = {object, false};
+    spawnPlaced(name, object);
+  }
+
+  // Three numbers were written into one of the rows.
+  void takeNumbers()
+  {
+    std::array<double, 3> numbers{};
+    if (!threeNumbers(numbers_, numbers))
+    {
+      notice("three numbers are wanted, as in 1 0 0.5");
+      return;
+    }
+    const auto    placed = placed_.find(selected_);
+    const bool    of_one = placed != placed_.end() && placed->second.seen;
+    PlacedObject &object = of_one ? placed->second.object : next_;
+    (writing_what_ == kPosition ? object.xyz : writing_what_ == kRotation ? object.rpy_deg : object.size) = numbers;
+    object = tidied(object);
+    if (!of_one)
+    {
+      return;
+    }
+    const std::string name = placed->first;
+    if (writing_what_ == kSize)
+    {
+      // Another size is another shape: the object is taken away and put back.
+      placed->second.seen = false;
+      auto request        = std::make_shared<DeleteEntity::Request>();
+      request->entity     = name;
+      if (delete_client_->service_is_ready())
+      {
+        const PlacedObject again = object;
+        delete_client_->async_send_request(request, [this, name, again](rclcpp::Client<DeleteEntity>::SharedFuture) { spawnPlaced(name, again); });
+      }
+    }
+    else
+    {
+      auto request      = std::make_shared<SetEntityState::Request>();
+      request->entity   = name;
+      request->set_pose = true;
+      setPose(request->state.pose, object);
+      call(move_client_, request, "move " + name, [](const SetEntityState::Response &r) { return r.result; });
+    }
+  }
+
+  // What was placed from here, as a scene file.
+  void saveScene()
+  {
+    const std::string path = pathOf(scene_path_);
+    if (path.empty())
+    {
+      notice("no scene file given");
+      return;
+    }
+    std::vector<PlacedObject> objects;
+    for (const auto &placed : placed_)
+    {
+      if (placed.second.seen)
+      {
+        objects.push_back(placed.second.object);
+      }
+    }
+    std::ofstream file(path);
+    file << sceneJson(objects);
+    file.close();
+    notice(file ? "saved " + std::to_string(objects.size()) + " objects to " + endOf(path, 60) : "could not write " + endOf(path, 60));
+  }
+
+  // The boxes, balls and cylinders of a scene file, placed beside what is there (the Unity
+  // simulator's Load). What else the file has - meshes, objects that move - is the World's to load.
+  void loadScene()
+  {
+    const std::string path = pathOf(scene_path_);
+    std::ifstream     file(path);
+    std::stringstream text;
+    text << file.rdbuf();
+    mujoco_sim::scene::Scene scene;
+    std::string              error;
+    if (path.empty() || !file || !mujoco_sim::scene::parseSceneJson(text.str(), scene, error))
+    {
+      notice(path.empty() ? "no scene file given" : !file ? "could not read " + endOf(path, 60) : error);
+      return;
+    }
+    int taken = 0, left = 0;
+    for (const auto &object : scene.objects)
+    {
+      using mujoco_sim::scene::Shape;
+      const bool at_its_middle = object.offset[0] == 0.0 && object.offset[1] == 0.0 && object.offset[2] == 0.0;
+      if (!object.waypoints.empty() || !at_its_middle ||
+          (object.shape != Shape::Box && object.shape != Shape::Ellipsoid && object.shape != Shape::Cylinder))
+      {
+        ++left;
+        continue;
+      }
+      PlacedObject made;
+      made.kind    = object.shape == Shape::Box ? PlacedKind::Cube : object.shape == Shape::Ellipsoid ? PlacedKind::Sphere : PlacedKind::Cylinder;
+      made.xyz     = object.pose.xyz;
+      made.rpy_deg = rpyOfQuat(object.pose.quat);
+      made.size    = object.shape == Shape::Box         ? object.size
+                     : object.shape == Shape::Ellipsoid ? std::array<double, 3>{2.0 * object.size[0], 2.0 * object.size[1], 2.0 * object.size[2]}
+                                                        : std::array<double, 3>{2.0 * object.size[0], 2.0 * object.size[0], object.size[1]};
+      made         = tidied(made);
+      const std::string name = placedName(made.kind);
+      placed_[name]          = {made, false};
+      spawnPlaced(name, made);
+      ++taken;
+    }
+    notice("placed " + std::to_string(taken) + " objects of " + endOf(path, 40) +
+           (left ? "; " + std::to_string(left) + " left out (meshes, moving ones: World > Load takes those)" : ""));
+  }
+
+  // ---- settings ------------------------------------------------------------------------------
+
+  // The node's parameters as the panel shows them. Read on the window's thread before it takes
+  // the simulation's lock: a parameter being set holds the parameters and waits for that lock.
+  void settingsNow()
+  {
+    try
+    {
+      speed_      = node_->get_parameter("realtime_factor").as_double();
+      iterations_ = static_cast<int>(node_->get_parameter("solver_iterations").as_int());
+      floor_on_   = node_->get_parameter("ground").as_bool() ? 1 : 0;
+      lights_on_  = node_->get_parameter("lights").as_bool() ? 1 : 0;
+    }
+    catch (const std::exception &)
+    {
+    }
+    fps_limit_ = fps_wanted_;
+  }
+
+  // A setting was changed in the panel: the node's parameter is set, as by any other client.
+  void setting(int which)
+  {
+    try
+    {
+      switch (which)
+      {
+        case 0: node_->set_parameter(rclcpp::Parameter("realtime_factor", static_cast<double>(speed_))); break;
+        case 1: node_->set_parameter(rclcpp::Parameter("solver_iterations", iterations_)); break;
+        case 2: node_->set_parameter(rclcpp::Parameter("ground", floor_on_ != 0)); break;
+        case 3: node_->set_parameter(rclcpp::Parameter("lights", lights_on_ != 0)); break;
+        case 4: grid_ = grid_on_ != 0; break;
+        case 5: node_->set_parameter(rclcpp::Parameter("gui_fps", fps_limit_)); break;
+        default: break;
+      }
+    }
+    catch (const std::exception &e)
+    {
+      notice(std::string("the setting was not taken: ") + e.what());
+    }
+  }
+
+  // No more frames a second than gui_fps asks for (0: as the display asks for them), and how
+  // many there were in the last second.
+  void pace()
+  {
+    const int wanted = fps_wanted_;
+    if (wanted != fps_)
+    {
+      fps_ = wanted;
+      glfwSwapInterval(fps_ > 0 ? 0 : 1);
+    }
+    double now = glfwGetTime();
+    if (fps_ > 0)
+    {
+      const double next = frame_at_ + 1.0 / fps_;
+      if (now < next)
+      {
+        std::this_thread::sleep_for(std::chrono::duration<double>(next - now));
+        now = glfwGetTime();
+      }
+      frame_at_ = now;
+    }
+    ++counted_;
+    if (now - counted_at_ >= 1.0)
+    {
+      frames_per_second_ = static_cast<int>(std::lround(counted_ / (now - counted_at_)));
+      counted_at_        = now;
+      counted_           = 0;
+    }
+  }
+
+  // ---- a file chosen with the desktop's dialog ----------------------------------------------------
+
+  static bool onPath(const std::string &program)
+  {
+    const char *path = std::getenv("PATH");
+    std::stringstream dirs(path ? path : "");
+    std::string       dir;
+    while (std::getline(dirs, dir, ':'))
+    {
+      if (!dir.empty() && ::access((dir + "/" + program).c_str(), X_OK) == 0)
+      {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // The desktop's file dialog (zenity or kdialog, whichever is there) for one of the three
+  // paths; it runs beside the window, and what it gives is taken when it is done.
+  void browse(int which)
+  {
+    if (chosen_file_)
+    {
+      notice("a file dialog is open already");
+      return;
+    }
+    const bool        save = which == kScenePath;
+    const std::string title = which == kSpawnPath ? "A URDF or a mesh to spawn" : which == kWorldPath ? "A world to load" : "A scene file";
+    std::string       command;
+    if (onPath("zenity"))
+    {
+      command = "zenity --file-selection --title='" + title + "'" + (save ? " --save" : "") + " 2>/dev/null";
+    }
+    else if (onPath("kdialog"))
+    {
+      command = std::string("kdialog --title '") + title + "' " + (save ? "--getsavefilename" : "--getopenfilename") + " . 2>/dev/null";
+    }
+    else
+    {
+      notice("no file dialog here (zenity or kdialog): type, paste or drop the path");
+      return;
+    }
+    chosen_file_  = std::make_shared<Chosen>();
+    chosen_which_ = which;
+    std::thread([command, chosen = chosen_file_]() {
+      std::string path;
+      if (FILE *pipe = popen(command.c_str(), "r"))
+      {
+        char buffer[4096];
+        while (std::fgets(buffer, sizeof buffer, pipe))
+        {
+          path += buffer;
+        }
+        pclose(pipe);
+      }
+      while (!path.empty() && (path.back() == '\n' || path.back() == '\r'))
+      {
+        path.pop_back();
+      }
+      std::lock_guard<std::mutex> lock(chosen->lock);
+      chosen->path = path;
+      chosen->done = true;
+    }).detach();
+  }
+
+  void takeChosen()
+  {
+    if (!chosen_file_)
+    {
+      return;
+    }
+    std::string path;
+    {
+      std::lock_guard<std::mutex> lock(chosen_file_->lock);
+      if (!chosen_file_->done)
+      {
+        return;
+      }
+      path = chosen_file_->path;
+    }
+    chosen_file_.reset();
+    if (!path.empty())
+    {
+      (chosen_which_ == kSpawnPath ? spawn_path_ : chosen_which_ == kWorldPath ? world_path_ : scene_path_) = path;
+      panel_stale_ = true;
+    }
+  }
+
+  // A picture into a part of the window: every pixel of it a point in its colour, all in one
+  // go. (Two other ways were tried with Mesa's D3D12 driver: MuJoCo's own mjr_drawPixels
+  // showed nothing, and a texture on a rectangle showed the picture but left letters of the
+  // panel's text - which that driver draws from a texture of its own - replaced by others.)
+  void drawPicture(const Preview &preview, const mjrRect &at)
+  {
+#ifdef MUJOCO_SIM_GUI_HAVE_GL
+    glPushAttrib(GL_ALL_ATTRIB_BITS);
+    glUseProgram(0);
+    glViewport(at.left, at.bottom, at.width, at.height);
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glLoadIdentity();
+    glOrtho(0.0, at.width, 0.0, at.height, -1.0, 1.0);
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    glLoadIdentity();
+    glActiveTexture(GL_TEXTURE1);
+    glDisable(GL_TEXTURE_2D);
+    glActiveTexture(GL_TEXTURE0);
+    glDisable(GL_TEXTURE_2D);
+    glDisable(GL_LIGHTING);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_BLEND);
+    glDisable(GL_FOG);
+    glDisable(GL_MULTISAMPLE);
+    glDisable(GL_POINT_SMOOTH);
+    glPointSize(1.0f);
+    glBegin(GL_POINTS);  // the picture's first row is its bottom one
+    const unsigned char *pixel = preview.rgb.data();
+    for (int y = 0; y < preview.height; ++y)
+    {
+      for (int x = 0; x < preview.width; ++x, pixel += 3)
+      {
+        glColor3ub(pixel[0], pixel[1], pixel[2]);
+        glVertex2f(x + 0.5f, y + 0.5f);
+      }
+    }
+    glEnd();
+    glPopMatrix();
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix();
+    glPopAttrib();
+#else
+    mjr_rectangle(at, 0.1f, 0.1f, 0.1f, 1.0f);
+    mjr_overlay(mjFONT_NORMAL, mjGRID_BOTTOMLEFT, at, "built without OpenGL: no picture", nullptr, &context_);
+    (void)preview;
+#endif
+  }
+
+  // The cameras' pictures that were asked for, one above the other at the picture's right.
+  void drawPreviews(const mjrRect &picture)
+  {
+    int bottom = picture.bottom + 8;
+    for (const Preview &preview : previews_)
+    {
+      if (bottom + preview.height > picture.bottom + picture.height || preview.width > picture.width)
+      {
+        break;
+      }
+      const mjrRect at = {picture.left + picture.width - preview.width - 8, bottom, preview.width, preview.height};
+      drawPicture(preview, at);
+      mjr_overlay(mjFONT_NORMAL, mjGRID_TOPLEFT, at, endOf(preview.label, 40).c_str(), nullptr, &context_);
+      bottom += preview.height + 8;
     }
   }
 
@@ -1402,10 +1971,56 @@ private:
     geom->shininess = 0.0f;
   }
 
-  // What the sensors measured, into the picture: a small cube for each point, a thin rod for
-  // each line (their sizes are of the world, as the things they lie among).
+  // The points the sensors measured, over the scene that was just drawn: a square for each,
+  // facing the eye, all of them in one go. (As shapes of the scene, one call each, five
+  // thousand of them took a second a frame with Mesa's D3D12 driver.) MuJoCo leaves its view
+  // and its depths in place after drawing, and the squares go by them: what stands in front
+  // of a point hides it.
+  void drawPoints()
+  {
+#ifdef MUJOCO_SIM_GUI_HAVE_GL
+    if (shown_.empty())
+    {
+      return;
+    }
+    const mjvGLCamera &eye = scene_.camera[0];
+    const double       f[3] = {eye.forward[0], eye.forward[1], eye.forward[2]}, u[3] = {eye.up[0], eye.up[1], eye.up[2]};
+    const double       r[3] = {f[1] * u[2] - f[2] * u[1], f[2] * u[0] - f[0] * u[2], f[0] * u[1] - f[1] * u[0]};
+    glPushAttrib(GL_ALL_ATTRIB_BITS);
+    glPushClientAttrib(GL_CLIENT_ALL_ATTRIB_BITS);  // how pixels are unpacked among them: MuJoCo's text goes by it
+    glUseProgram(0);
+    glActiveTexture(GL_TEXTURE1);
+    glDisable(GL_TEXTURE_2D);
+    glActiveTexture(GL_TEXTURE0);
+    glDisable(GL_TEXTURE_2D);
+    glDisable(GL_LIGHTING);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_BLEND);
+    glDisable(GL_FOG);
+    glEnable(GL_DEPTH_TEST);
+    glBegin(GL_QUADS);
+    for (const Shown &point : shown_)
+    {
+      const double h = 0.5 * point.size;
+      glColor3f(point.rgba[0], point.rgba[1], point.rgba[2]);
+      for (int corner = 0; corner < 4; ++corner)
+      {
+        const double a = (corner == 0 || corner == 3) ? -h : h, b = corner < 2 ? -h : h;
+        glVertex3d(point.at[0] + a * r[0] + b * u[0], point.at[1] + a * r[1] + b * u[1], point.at[2] + a * r[2] + b * u[2]);
+      }
+    }
+    glEnd();
+    glPopClientAttrib();
+    glPopAttrib();
+#endif
+  }
+
+  // What the sensors measured, into the picture: a thin rod for each line (their sizes are of
+  // the world, as the things they lie among); and, in a window built without OpenGL's own
+  // calls, a small cube for each point.
   void addShown()
   {
+#ifndef MUJOCO_SIM_GUI_HAVE_GL
     for (const Shown &point : shown_)
     {
       if (scene_.ngeom >= scene_.maxgeom)
@@ -1418,6 +2033,7 @@ private:
       asItIs(geom);
       geom->category = mjCAT_DECOR;
     }
+#endif
     for (const mujoco_sim::OverlayLine &line : shown_lines_)
     {
       if (scene_.ngeom >= scene_.maxgeom)
@@ -1704,8 +2320,7 @@ private:
   {
     if (writing_ && action == GLFW_PRESS)
     {
-      writing_     = nullptr;  // a press anywhere ends the writing of a path, as Enter does
-      panel_stale_ = true;
+      written(true);  // a press anywhere ends the writing, as Enter does
     }
     uiState(mods);
     const bool to_panel = panelReady() && (action == GLFW_PRESS ? ui_state_.mouserect == ui_.rectid : ui_state_.dragrect == ui_.rectid);
@@ -1802,10 +2417,12 @@ private:
   rclcpp::Client<LoadWorld>::SharedPtr                              load_client_;
   rclcpp::Client<UnloadWorld>::SharedPtr                            unload_client_;
   rclcpp::Client<GetSpawnables>::SharedPtr                          spawnables_client_;
+  rclcpp::Client<SetEntityState>::SharedPtr                         move_client_;
   rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr on_set_;
   std::thread       thread_;
   std::atomic<bool> quit_{false}, wanted_{false};
   std::atomic<bool> panel_wanted_{false};  // gui_panel, and the key E
+  std::atomic<int>  fps_wanted_{0};        // gui_fps
   std::atomic<bool> panel_stale_{true};    // the panel is to be made anew
   std::atomic<int>  state_{-1};  // SimulationState of the last answer, -1 before the first
   int               width_{1280}, height_{720};
@@ -1852,12 +2469,24 @@ private:
   mjUI      ui_;
   mjuiState ui_state_;
   bool      panel_{false};
-  std::string  spawn_path_, world_path_;  // the files written into the panel
+  std::string  spawn_path_, world_path_, scene_path_;  // the files written into the panel
+  std::string  numbers_;                  // an object's place, turn or size while it is written
   std::string *writing_{nullptr};         // the one of them that is being written, with the keys
+  int          writing_what_{kSpawnPath}; // which (Written)
   std::string  before_;                   // and what it was (Esc)
+  std::map<std::string, Placed> placed_;  // the objects placed from the panel, by name
+  PlacedObject                  next_;    // where, how turned and how large the next one is
+  std::vector<Preview>          previews_;      // the cameras' pictures of this frame
+  std::shared_ptr<Chosen>       chosen_file_;   // the file dialog that is open, if one is
+  int                           chosen_which_{kSpawnPath};
+  mjtNum speed_{1.0};                     // the settings as the panel shows them
+  int    iterations_{0}, floor_on_{1}, lights_on_{1}, grid_on_{1}, fps_limit_{0};
+  int    fps_{0};                         // the limit the window keeps now
+  double frame_at_{0.0}, counted_at_{0.0};
+  int    counted_{0}, frames_per_second_{0};
   std::string                        selected_;  // the entity chosen in the panel, "" for none
   std::vector<int>                   chosen_;    // the rows of the entities: 0 for the one chosen, -1 for the others
-  int                                not_chosen_[2]{-1, -1};  // the rows of the two files, never lit
+  int                                not_chosen_[kWritten]{-1, -1, -1, -1, -1, -1};  // the rows that are written into, never lit
   std::vector<JointRow>              joint_rows_;
   std::vector<SensorRow>             sensor_rows_;
   std::vector<Action>                actions_[kSections];  // what each item of a section does

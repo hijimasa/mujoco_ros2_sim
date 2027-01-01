@@ -291,6 +291,9 @@ public:
       throw std::runtime_error("mesh_hfield_cell and mesh_shell_thickness must be positive");
     }
     step_request_dt_      = declare_parameter<double>("step_simulation_dt", step_request_dt_);
+    solver_iterations_    = static_cast<int>(declare_parameter<int>("solver_iterations", 0));
+    ground_               = declare_parameter<bool>("ground", true);
+    lights_               = declare_parameter<bool>("lights", true);
     playing_              = !declare_parameter<bool>("start_paused", false);
     if (world_path_.empty())
     {
@@ -324,6 +327,40 @@ public:
                   resources_.named_poses.size());
     }
     loadExtensions(declare_parameter<std::vector<std::string>>("extensions", {"all"}));
+    // What can be changed while the node runs: how fast it goes against the clock, how long
+    // the solver works on a step, and whether the world's floor and lights are there.
+    settings_on_set_ = add_on_set_parameters_callback([this](const std::vector<rclcpp::Parameter> &parameters) {
+      rcl_interfaces::msg::SetParametersResult result;
+      result.successful = true;
+      for (const auto &p : parameters)
+      {
+        const std::string &name = p.get_name();
+        if (name != "realtime_factor" && name != "solver_iterations" && name != "ground" && name != "lights")
+        {
+          continue;
+        }
+        if ((name == "realtime_factor" && (p.get_type() != rclcpp::ParameterType::PARAMETER_DOUBLE || p.as_double() <= 0.0)) ||
+            (name == "solver_iterations" && (p.get_type() != rclcpp::ParameterType::PARAMETER_INTEGER || p.as_int() < 0 || p.as_int() > 1000)) ||
+            ((name == "ground" || name == "lights") && p.get_type() != rclcpp::ParameterType::PARAMETER_BOOL))
+        {
+          result.successful = false;
+          result.reason     = name == "realtime_factor"     ? "realtime_factor is a number above 0"
+                              : name == "solver_iterations" ? "solver_iterations is 0 (as the world file says) to 1000"
+                                                            : name + " is true or false";
+          return result;
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (name == "realtime_factor") { realtime_factor_ = p.as_double(); }
+        if (name == "solver_iterations") { solver_iterations_ = static_cast<int>(p.as_int()); }
+        if (name == "ground") { ground_ = p.as_bool(); }
+        if (name == "lights") { lights_ = p.as_bool(); }
+        if (model_)
+        {
+          applySettings();
+        }
+      }
+      return result;
+    });
     {
       std::lock_guard<std::mutex> lock(mutex_);
       rebuild();
@@ -503,6 +540,10 @@ private:
     }
     model_ = model;
     data_  = data;
+    compiled_iterations_ = model_->opt.iterations;
+    floor_as_compiled_.clear();
+    lights_as_compiled_.clear();
+    applySettings();
     resolveVelocityDrives(drives);
     mj_forward(model_, data_);
     for (auto &r : robots_)
@@ -531,6 +572,39 @@ private:
     clock_every_ = stepsPer(clock_rate_);
     // Last, with everything of the new model in place (the owners above among it).
     for (auto &extension : extensions_) { extension->modelCompiled(simulation()); }
+  }
+
+  // The settings that can be changed while the node runs, put on the model as it is now:
+  // solver_iterations (0: what the world file says), ground (false: the world's own planes
+  // are not there - nothing rests on them, no ray meets them, no camera sees them) and lights
+  // (false: the world's lights are out; what the headlight gives from all around stays).
+  void applySettings()
+  {
+    model_->opt.iterations = solver_iterations_ > 0 ? solver_iterations_ : compiled_iterations_;
+    if (floor_as_compiled_.empty())
+    {
+      for (int g = 0; g < model_->ngeom; ++g)
+      {
+        if (model_->geom_bodyid[g] == 0 && model_->geom_type[g] == mjGEOM_PLANE)
+        {
+          floor_as_compiled_.push_back({g, model_->geom_contype[g], model_->geom_conaffinity[g], model_->geom_rgba[4 * g + 3]});
+        }
+      }
+    }
+    for (const FloorAsCompiled &floor : floor_as_compiled_)
+    {
+      model_->geom_contype[floor.geom]      = ground_ ? floor.contype : 0;
+      model_->geom_conaffinity[floor.geom]  = ground_ ? floor.conaffinity : 0;
+      model_->geom_rgba[4 * floor.geom + 3] = ground_ ? floor.alpha : 0.0f;
+    }
+    if (lights_as_compiled_.empty())
+    {
+      lights_as_compiled_.assign(model_->light_active, model_->light_active + model_->nlight);
+    }
+    for (int l = 0; l < model_->nlight; ++l)
+    {
+      model_->light_active[l] = lights_ ? lights_as_compiled_[static_cast<size_t>(l)] : 0;
+    }
   }
 
   int stepsPer(double rate_hz) const
@@ -2506,6 +2580,18 @@ private:
 
   std::string    world_path_, world_xml_;
   double         realtime_factor_{1.0}, joint_states_rate_{50.0}, ground_truth_rate_{50.0}, clock_rate_{100.0};
+  // Settings that can be changed while the node runs (applySettings), and what the model
+  // had where they reach into it.
+  int            solver_iterations_{0}, compiled_iterations_{100};
+  bool           ground_{true}, lights_{true};
+  struct FloorAsCompiled
+  {
+    int   geom, contype, conaffinity;
+    float alpha;
+  };
+  std::vector<FloorAsCompiled> floor_as_compiled_;
+  std::vector<mjtBool>         lights_as_compiled_;
+  rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr settings_on_set_;
   uint32_t       seed_{1};
   ConvertOptions options_;
   bool           robot_collisions_{true};  // robots collide with each other (collideWithOtherRobots)

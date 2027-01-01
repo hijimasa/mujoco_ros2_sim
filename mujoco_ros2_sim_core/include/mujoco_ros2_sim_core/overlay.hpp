@@ -1,6 +1,6 @@
 // What the extensions have to show of what they measured: points and lines in the world,
 // which a window may draw over the picture (the points a LiDAR's rays met, the paths of the
-// satellites' signals). The node owns one Overlay and hands it to every extension with the
+// satellites' signals, what a depth camera's rays met), and a camera's picture. The node owns one Overlay and hands it to every extension with the
 // Simulation; it is read and written with the simulation's lock held.
 //
 // An extension offers what a sensor of its robots could show (offer), a viewer says which of
@@ -37,13 +37,18 @@ struct OverlayLayer
   std::vector<OverlayPoint> points;
   std::array<float, 4>      point_rgba{0.3f, 1.0f, 0.35f, 1.0f};
   double                    point_size{0.05};  // [m]
+  std::vector<std::array<float, 3>> point_colors;  // one for each point, or none: all of them point_rgba
   std::vector<OverlayLine>  lines;
+  // A picture (a camera's): rgb, three bytes a pixel, the top row first. None: width 0.
+  int                        image_width{0}, image_height{0};
+  std::vector<unsigned char> image;
 };
 
 class Overlay
 {
 public:
-  using Key = std::pair<std::string, std::string>;  // the kind ("lidar", "gnss"), and "<robot>/<link>"
+  // The kind ("lidar", "gnss", "depth": points and lines; "camera": a picture), and "<robot>/<link>".
+  using Key = std::pair<std::string, std::string>;
 
   // An extension: this sensor has something of this kind to show.
   void offer(const std::string &kind, const std::string &sensor) { offers_.insert({kind, sensor}); }

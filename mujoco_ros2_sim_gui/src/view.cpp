@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 
 namespace mujoco_ros2_sim_gui
@@ -53,7 +54,7 @@ std::pair<std::string, std::string> helpText()
   return {"Space\nRight\nCtrl+R\nLeft drag\nRight drag\nWheel\nDouble click\nTab\nEsc\nF\nC\nG\nP\nE\nDrop a file\nH",
           "play / pause\none step (paused)\nreset the state and the time\nturn the view\nmove the view (Shift: up and down)\n"
           "nearer / farther\nfollow that robot\nfollow the next robot\nstop following\nsee everything\n"
-          "collision shapes / what is seen\ngrid\nsave a picture\npanel: spawn, entities, joints, sensors\nspawn it (URDF, mesh) or load it (world)\nthis help"};
+          "collision shapes / what is seen\ngrid\nsave a picture\npanel: spawn, objects, entities, joints, sensors, settings\nspawn it (URDF, mesh) or load it (world)\nthis help"};
 }
 
 Look lookAtAll(const std::vector<std::array<double, 3>> &points, double fovy_deg)
@@ -201,6 +202,177 @@ std::string endOf(const std::string &text, size_t most)
     return text;
   }
   return most <= 3 ? text.substr(text.size() - most) : "..." + text.substr(text.size() - (most - 3));
+}
+
+std::string placedKindName(PlacedKind kind)
+{
+  return kind == PlacedKind::Cube ? "Cube" : kind == PlacedKind::Sphere ? "Sphere" : "Cylinder";
+}
+
+PlacedObject tidied(PlacedObject object)
+{
+  for (double &s : object.size)
+  {
+    s = std::max(1e-3, std::fabs(s));
+  }
+  if (object.kind == PlacedKind::Sphere)
+  {
+    object.size[1] = object.size[2] = object.size[0];
+  }
+  if (object.kind == PlacedKind::Cylinder)
+  {
+    object.size[1] = object.size[0];
+  }
+  return object;
+}
+
+std::string placedUrdf(const std::string &name, const PlacedObject &given)
+{
+  const PlacedObject object = tidied(given);
+  char               shape[160];
+  if (object.kind == PlacedKind::Cube)
+  {
+    std::snprintf(shape, sizeof shape, "<box size=\"%.6g %.6g %.6g\"/>", object.size[0], object.size[1], object.size[2]);
+  }
+  else if (object.kind == PlacedKind::Sphere)
+  {
+    std::snprintf(shape, sizeof shape, "<sphere radius=\"%.6g\"/>", 0.5 * object.size[0]);
+  }
+  else
+  {
+    std::snprintf(shape, sizeof shape, "<cylinder radius=\"%.6g\" length=\"%.6g\"/>", 0.5 * object.size[0], 2.0 * object.size[2]);
+  }
+  const std::string geometry = std::string("<geometry>") + shape + "</geometry>";
+  return "<?xml version=\"1.0\"?>\n<robot name=\"" + name + "\">\n"
+         "  <link name=\"world\"/>\n"
+         "  <link name=\"body\">\n"
+         "    <inertial><mass value=\"1\"/><inertia ixx=\"0.1\" iyy=\"0.1\" izz=\"0.1\" ixy=\"0\" ixz=\"0\" iyz=\"0\"/></inertial>\n"
+         "    <visual>" + geometry + "<material name=\"placed\"><color rgba=\"0.8 0.8 0.8 1\"/></material></visual>\n"
+         "    <collision>" + geometry + "</collision>\n"
+         "  </link>\n"
+         "  <joint name=\"fixed\" type=\"fixed\"><parent link=\"world\"/><child link=\"body\"/></joint>\n"
+         "</robot>\n";
+}
+
+namespace
+{
+const double kRadians = 3.14159265358979323846 / 180.0;
+}
+
+std::array<double, 4> quatOfRpy(const std::array<double, 3> &rpy_deg)
+{
+  const double cr = std::cos(0.5 * rpy_deg[0] * kRadians), sr = std::sin(0.5 * rpy_deg[0] * kRadians);
+  const double cp = std::cos(0.5 * rpy_deg[1] * kRadians), sp = std::sin(0.5 * rpy_deg[1] * kRadians);
+  const double cy = std::cos(0.5 * rpy_deg[2] * kRadians), sy = std::sin(0.5 * rpy_deg[2] * kRadians);
+  return {cr * cp * cy + sr * sp * sy, sr * cp * cy - cr * sp * sy, cr * sp * cy + sr * cp * sy, cr * cp * sy - sr * sp * cy};
+}
+
+std::array<double, 3> rpyOfQuat(const std::array<double, 4> &q)
+{
+  const double w = q[0], x = q[1], y = q[2], z = q[3];
+  const double roll  = std::atan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y));
+  const double pitch = std::asin(std::clamp(2.0 * (w * y - z * x), -1.0, 1.0));
+  const double yaw   = std::atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z));
+  return {roll / kRadians, pitch / kRadians, yaw / kRadians};
+}
+
+bool threeNumbers(const std::string &text, std::array<double, 3> &numbers)
+{
+  std::vector<double> found;
+  const char         *at = text.c_str();
+  while (*at)
+  {
+    if (*at == ' ' || *at == ',' || *at == '\t')
+    {
+      ++at;
+      continue;
+    }
+    char        *end   = nullptr;
+    const double value = std::strtod(at, &end);
+    if (end == at || !std::isfinite(value))
+    {
+      return false;
+    }
+    found.push_back(value);
+    at = end;
+  }
+  if (found.size() == 1)
+  {
+    found.assign(3, found[0]);
+  }
+  if (found.size() != 3)
+  {
+    return false;
+  }
+  std::copy(found.begin(), found.end(), numbers.begin());
+  return true;
+}
+
+std::string threeText(const std::array<double, 3> &numbers)
+{
+  char text[96];
+  std::snprintf(text, sizeof text, "%.2f %.2f %.2f", numbers[0], numbers[1], numbers[2]);
+  return text;
+}
+
+std::string sceneJson(const std::vector<PlacedObject> &objects)
+{
+  std::string json = "{\n  \"objects\": [";
+  for (size_t i = 0; i < objects.size(); ++i)
+  {
+    const PlacedObject object = tidied(objects[i]);
+    // The turn as Unity writes it: its quaternion (x, y, z, w) is ours (y, -z, -x, w), and its
+    // three angles are about z, then x, then y.
+    const std::array<double, 4> q = quatOfRpy(object.rpy_deg);
+    const double w = q[0], x = q[2], y = -q[3], z = -q[1];
+    const double about_x = std::asin(std::clamp(-2.0 * (y * z - w * x), -1.0, 1.0));
+    const double about_y = std::atan2(2.0 * (x * z + w * y), 1.0 - 2.0 * (x * x + y * y));
+    const double about_z = std::atan2(2.0 * (x * y + w * z), 1.0 - 2.0 * (x * x + z * z));
+    char text[512];
+    // A place (x, y, z) of ours is Unity's (-y, z, x); a scale along our (x, y, z) is Unity's (y, z, x).
+    std::snprintf(text, sizeof text,
+                  "%s\n    {\n      \"type\": \"%s\",\n      \"position\": [%.6g, %.6g, %.6g],\n"
+                  "      \"rotationEuler\": [%.6g, %.6g, %.6g],\n      \"scale\": [%.6g, %.6g, %.6g],\n"
+                  "      \"meshPath\": \"\",\n      \"isActive\": true\n    }",
+                  i ? "," : "", placedKindName(object.kind).c_str(), 0.0 - object.xyz[1], object.xyz[2], object.xyz[0],
+                  about_x / kRadians + 0.0, about_y / kRadians + 0.0, about_z / kRadians + 0.0,  // + 0.0: no "-0"
+                  object.size[1], object.size[2], object.size[0]);
+    json += text;
+  }
+  json += objects.empty() ? "]\n}\n" : "\n  ]\n}\n";
+  return json;
+}
+
+std::array<int, 2> previewSize(int width, int height, int most_width, int most_height)
+{
+  if (width <= 0 || height <= 0 || most_width <= 0 || most_height <= 0)
+  {
+    return {0, 0};
+  }
+  const double scale = std::min({1.0, static_cast<double>(most_width) / width, static_cast<double>(most_height) / height});
+  return {std::max(1, static_cast<int>(width * scale)), std::max(1, static_cast<int>(height * scale))};
+}
+
+std::vector<unsigned char> resized(const std::vector<unsigned char> &rgb, int width, int height, int to_width, int to_height)
+{
+  std::vector<unsigned char> out;
+  if (width <= 0 || height <= 0 || to_width <= 0 || to_height <= 0 || rgb.size() < static_cast<size_t>(3) * width * height)
+  {
+    return out;
+  }
+  out.resize(static_cast<size_t>(3) * to_width * to_height);
+  for (int row = 0; row < to_height; ++row)
+  {
+    // The first row drawn is the bottom one: the last of the picture.
+    const int from_row = height - 1 - std::min(height - 1, (2 * row + 1) * height / (2 * to_height));
+    for (int col = 0; col < to_width; ++col)
+    {
+      const int            from_col = std::min(width - 1, (2 * col + 1) * width / (2 * to_width));
+      const unsigned char *from     = rgb.data() + 3 * (static_cast<size_t>(from_row) * width + from_col);
+      std::copy(from, from + 3, out.begin() + 3 * (static_cast<size_t>(row) * to_width + col));
+    }
+  }
+  return out;
 }
 
 }  // namespace mujoco_ros2_sim_gui
