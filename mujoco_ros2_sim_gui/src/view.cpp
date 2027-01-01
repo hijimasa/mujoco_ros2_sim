@@ -52,10 +52,14 @@ std::string statusLine(const std::string &state, double sim_time, double factor,
 
 std::pair<std::string, std::string> helpText()
 {
-  return {"Space\nRight\nCtrl+R\nLeft drag\nRight drag\nWheel\nDouble click\nTab\nEsc\nF\nC\nG\nP\nE\nDrop a file\nH",
+  return {"Space\nRight\nCtrl+R\nLeft drag\nRight drag\nWheel\nClick\nDouble click\nCtrl + drag\nShift + drag\nDelete, Ctrl+D\nTab\n[ ]\nEsc\nF\nC\nG\nP\nE\n"
+          "Drop a file\nH",
           "play / pause\none step (paused)\nreset the state and the time\nturn the view\nmove the view (Shift: up and down)\n"
-          "nearer / farther\nfollow that robot\nfollow the next robot\nstop following\nsee everything\n"
-          "collision shapes / what is seen\ngrid\nsave a picture\npanel: spawn, objects, entities, joints, sensors, settings\nspawn it (URDF, mesh) or load it (world)\nthis help"};
+          "nearer / farther\nchoose what is there\nfollow that robot\npull at a body (left: turn it, right: push it)\n"
+          "move a placed object (left: along the ground, right: turn it)\ndelete / copy the one chosen\n"
+          "follow the next robot\nthe view of a robot's camera: the one before / the next\nstop following, the window's own view\nsee everything\n"
+          "collision shapes / what is seen\ngrid\nsave a picture\npanel: spawn, objects, entities, joints, sensors, view, settings\n"
+          "spawn it (URDF, mesh) or load it (world)\nthis help"};
 }
 
 Look lookAtAll(const std::vector<std::array<double, 3>> &points, double fovy_deg)

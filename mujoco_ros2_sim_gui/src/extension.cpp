@@ -211,6 +211,20 @@ public:
     overlay_ = simulation.overlay;
     owners_ = simulation.body_owners ? *simulation.body_owners : std::vector<mujoco_sim::BodyOwner>();
     ++model_version_;
+    pert_.active = 0;  // the bodies have other numbers now
+    pert_.select = 0;
+  }
+  // The pull of the mouse (Ctrl + drag) on the body it holds, added to what else is applied.
+  void beforeStep(const Simulation &simulation) override
+  {
+    if (pert_.active && pert_.select > 0 && pert_.select < simulation.model->nbody)
+    {
+      mjtNum *applied = simulation.data->xfrc_applied + 6 * pert_.select;
+      mjtNum  others[6];
+      mju_copy(others, applied, 6);
+      mjv_applyPerturbForce(simulation.model, simulation.data, &pert_);
+      mju_addTo(applied, others, 6);
+    }
   }
   void afterStep(const Simulation &simulation) override { data_ = simulation.data; }
   void stateReset(const Simulation &simulation) override { data_ = simulation.data; }
@@ -225,6 +239,20 @@ private:
   {
     int    action;
     double dx, dy;
+  };
+  // What a drag that began with Ctrl or Shift held does.
+  enum class Held
+  {
+    None,
+    Ask,      // pressed: what is under the cursor says which of the others it is
+    Perturb,  // Ctrl: pulls at a body
+    Object,   // Shift, on an object placed from the panel: moves it
+    View,     // Shift, on anything else: the view, as without this
+  };
+  struct HeldMove
+  {
+    double dx, dy;
+    bool   shift;
   };
   // How a robot's joints are commanded (from its URDF, with the simulation's lock held).
   struct Commands
@@ -304,6 +332,9 @@ private:
     Choose,
     Follow,
     Delete,
+    Copy,
+    View,
+    Look,
     Joint,
     Sensor,
   };
@@ -327,6 +358,7 @@ private:
     kEntities,
     kJoints,
     kSensors,
+    kView,
     kSettings,
     kSections,
   };
@@ -439,6 +471,13 @@ private:
       camera_set_                           = true;
     }
     mjv_defaultOption(&option_);
+    mjv_defaultPerturb(&object_pert_);
+    {
+      std::lock_guard<std::mutex> lock(*lock_);  // the simulation reads it before a step
+      mjv_defaultPerturb(&pert_);
+    }
+    std::fill(std::begin(view_), std::end(view_), 0);
+    held_ = Held::None;
     for (int g = 0; g < mjNGROUP; ++g)
     {
       option_.geomgroup[g] = 1;  // which shapes are drawn is said by hidden_, as for the cameras
@@ -531,22 +570,29 @@ private:
         {
           mjv_moveCamera(model_, move.action, move.dx, move.dy, &camera_);
         }
+        held();
         if (select_)
         {
           select();
+        }
+        if (pick_)
+        {
+          pick();
         }
         if (see_all_)
         {
           seeAll();
         }
-        mjv_updateScene(model_, data_, &option_, nullptr, &camera_, mjCAT_ALL, &scene_);
+        mjv_updateScene(model_, data_, &option_, pert_.active ? &pert_ : nullptr, &camera_, mjCAT_ALL, &scene_);
+        scene_.flags[mjRND_WIREFRAME] = view_[kWireframe] ? 1 : 0;
         leaveOutHidden();
         lightForTheEye();
         time  = data_->time;
         drawn = true;
       }
       moves_.clear();
-      select_ = see_all_ = false;
+      held_moves_.clear();
+      select_ = see_all_ = pick_ = false;
     }
     if (!drawn)
     {
@@ -555,6 +601,7 @@ private:
       return;
     }
     takeDropped();
+    moveObject();
     if (grid_)
     {
       addGrid();
@@ -576,7 +623,8 @@ private:
                                           : state == SimulationState::STATE_STOPPED  ? "stopped"
                                           : state == SimulationState::STATE_NO_WORLD ? "no world"
                                                                                      : "",
-                                          time, pace_.factor(), followed_, collision_shapes_);
+                                          time, pace_.factor(), camera_name_.empty() ? followed_ : "camera " + camera_name_,
+                                          collision_shapes_);
     if (panel_ && frames_per_second_ > 0)
     {
       status += "   " + std::to_string(frames_per_second_) + " fps";
@@ -672,6 +720,31 @@ private:
         camera_.trackbodyid = it->root;
       }
     }
+    if (!camera_name_.empty())
+    {
+      const int id = mj_name2id(model_, mjOBJ_CAMERA, camera_name_.c_str());
+      if (id < 0)
+      {
+        free();
+      }
+      else
+      {
+        camera_.fixedcamid = id;
+      }
+    }
+    // A contact's force is drawn as an arrow: 0.3 m for the weight of the heaviest thing
+    // there is (MuJoCo's own 5 mm a newton is metres long under a robot).
+    double heaviest = 1.0;
+    for (int b = 1; b < model_->nbody; ++b)
+    {
+      if (model_->body_parentid[b] == 0)
+      {
+        heaviest = std::max(heaviest, static_cast<double>(model_->body_subtreemass[b]));
+      }
+    }
+    model_->vis.map.force = static_cast<float>(0.3 / (heaviest * 9.81));
+    held_                 = Held::None;
+    moving_.clear();
     context_version_ = model_version_;
     panel_stale_     = true;  // the context was made anew, and with it what the panel is drawn into
   }
@@ -745,9 +818,208 @@ private:
 
   void free()
   {
+    if (camera_.type == mjCAMERA_FIXED)
+    {
+      // Out of a robot's camera: the view is put where all can be seen, not left inside it.
+      see_all_ = true;
+    }
     camera_.type        = mjCAMERA_FREE;  // looking where it last looked
     camera_.trackbodyid = -1;
+    camera_.fixedcamid  = -1;
     followed_.clear();
+    camera_name_.clear();
+  }
+
+  // The view through the next (or the one before) of the cameras the robots carry; after the
+  // last, the window's own view again.
+  void nextCamera(int step)
+  {
+    if (!model_ || model_->ncam <= 0)
+    {
+      notice("no robot here has a camera");
+      return;
+    }
+    int now = camera_.type == mjCAMERA_FIXED ? camera_.fixedcamid : -1;
+    now     = now + step < -1 ? model_->ncam - 1 : now + step >= model_->ncam ? -1 : now + step;
+    if (now < 0)
+    {
+      free();
+      return;
+    }
+    const char *name    = mj_id2name(model_, mjOBJ_CAMERA, now);
+    camera_.type        = mjCAMERA_FIXED;
+    camera_.fixedcamid  = now;
+    camera_.trackbodyid = -1;
+    camera_moved_       = true;
+    followed_.clear();
+    camera_name_ = name ? name : std::to_string(now);
+  }
+
+  // From above (north up: x to the right, y up), from the front (towards -x) or from the
+  // left side (towards -y), at the distance and the point the view has.
+  void look(int which)
+  {
+    const std::string kept = followed_;
+    if (camera_.type == mjCAMERA_FIXED)
+    {
+      free();
+      see_all_ = false;
+    }
+    camera_.azimuth   = which == 0 ? 90.0 : which == 1 ? 180.0 : -90.0;
+    camera_.elevation = which == 0 ? -90.0 : 0.0;
+    camera_moved_     = true;
+    (void)kept;
+  }
+
+  // What the body under the cursor is: the body, the point of it, and the entity it is of.
+  bool under(int &body, mjtNum point[3], std::string &entity)
+  {
+    const mjrRect &picture = ui_state_.rect[2];
+    if (picture.width <= 0 || picture.height <= 0)
+    {
+      return false;
+    }
+    int geom = -1, flex = -1, skin = -1;
+    body = mjv_select(model_, data_, &option_, static_cast<double>(picture.width) / picture.height,
+                      (ui_state_.x - picture.left) / picture.width, (ui_state_.y - picture.bottom) / picture.height, &scene_, point, &geom,
+                      &flex, &skin);
+    if (body <= 0)
+    {
+      return false;
+    }
+    const int  root = model_->body_rootid[body];
+    const auto it   = std::find_if(entities_.begin(), entities_.end(), [root](const Entity &e) { return e.root == root; });
+    entity          = it != entities_.end() ? it->name : "";
+    return true;
+  }
+
+  // The entity under the cursor is the one chosen (a click in the picture), as by its row.
+  void pick()
+  {
+    int         body = -1;
+    mjtNum      point[3];
+    std::string entity;
+    if (under(body, point, entity) && !entity.empty() && entity != selected_)
+    {
+      selected_    = entity;
+      panel_stale_ = true;
+    }
+  }
+
+  // A drag with Ctrl or Shift held, with the simulation's lock held: what it took hold of when
+  // the button went down, and what the moves since do to that.
+  void held()
+  {
+    if (let_go_)
+    {
+      pert_.active = 0;
+      held_        = Held::None;
+      let_go_      = false;
+      moving_.clear();
+    }
+    if (held_ == Held::Ask)
+    {
+      int         body = -1;
+      mjtNum      point[3];
+      std::string entity;
+      const bool  hit = under(body, point, entity);
+      if (held_with_ctrl_)
+      {
+        held_ = Held::None;
+        if (hit)
+        {
+          mjtNum from_body[3];
+          mju_sub3(from_body, point, data_->xpos + 3 * body);
+          mju_mulMatTVec3(pert_.localpos, data_->xmat + 9 * body, from_body);
+          pert_.select     = body;
+          pert_.flexselect = pert_.skinselect = -1;
+          mjv_initPerturb(model_, data_, &scene_, &pert_);
+          pert_.active = held_button_ == GLFW_MOUSE_BUTTON_LEFT ? mjPERT_ROTATE : mjPERT_TRANSLATE;
+          held_        = Held::Perturb;
+          if (model_->body_weldid[body] == 0)
+          {
+            notice("that is fixed to the world: a pull does not move it (Shift + drag moves what was placed from the panel)");
+          }
+        }
+      }
+      else
+      {
+        const auto placed = hit ? placed_.find(entity) : placed_.end();
+        held_             = Held::View;
+        if (placed != placed_.end() && placed->second.seen)
+        {
+          mjv_defaultPerturb(&object_pert_);
+          object_pert_.select = model_->body_rootid[body];
+          mjv_initPerturb(model_, data_, &scene_, &object_pert_);
+          object_pert_.active = mjPERT_TRANSLATE;
+          mju_copy3(object_from_, object_pert_.refpos);
+          object_at_   = placed->second.object.xyz;
+          moving_      = entity;
+          held_        = Held::Object;
+          selected_    = entity;
+          panel_stale_ = true;
+        }
+      }
+    }
+    for (const HeldMove &move : held_moves_)
+    {
+      const bool left = held_button_ == GLFW_MOUSE_BUTTON_LEFT;
+      if (held_ == Held::Perturb)
+      {
+        mjv_movePerturb(model_, data_, left ? (move.shift ? mjMOUSE_ROTATE_H : mjMOUSE_ROTATE_V) : (move.shift ? mjMOUSE_MOVE_H : mjMOUSE_MOVE_V),
+                        move.dx, move.dy, &scene_, &pert_);
+      }
+      else if (held_ == Held::View)
+      {
+        mjv_moveCamera(model_, left ? mjMOUSE_ROTATE_V : mjMOUSE_MOVE_V, move.dx, move.dy, &camera_);
+        camera_moved_ = true;
+      }
+      else if (held_ == Held::Object)
+      {
+        const auto placed = placed_.find(moving_);
+        if (placed == placed_.end())
+        {
+          continue;
+        }
+        PlacedObject &object = placed->second.object;
+        if (left)
+        {
+          // Along the ground, under the cursor.
+          mjv_movePerturb(model_, data_, mjMOUSE_MOVE_H, move.dx, move.dy, &scene_, &object_pert_);
+          object.xyz[0] = object_at_[0] + (object_pert_.refpos[0] - object_from_[0]);
+          object.xyz[1] = object_at_[1] + (object_pert_.refpos[1] - object_from_[1]);
+        }
+        else
+        {
+          object.rpy_deg[2] += 180.0 * move.dx;  // about the vertical: half a turn for the window's height
+        }
+        object        = tidied(object);
+        object_moved_ = true;
+        panel_stale_  = true;
+      }
+    }
+  }
+
+  // The object moved with the mouse is put where it is now, one request at a time (the
+  // simulation answers each before the next is sent).
+  void moveObject()
+  {
+    if (!object_moved_ || move_pending_->load())
+    {
+      return;
+    }
+    const auto placed = placed_.find(selected_);
+    object_moved_     = false;
+    if (placed == placed_.end() || !move_client_->service_is_ready())
+    {
+      return;
+    }
+    auto request      = std::make_shared<SetEntityState::Request>();
+    request->entity   = placed->first;
+    request->set_pose = true;
+    setPose(request->state.pose, placed->second.object);
+    move_pending_->store(true);
+    move_client_->async_send_request(request, [pending = move_pending_](rclcpp::Client<SetEntityState>::SharedFuture) { pending->store(false); });
   }
 
   // The robot under the cursor is followed.
@@ -998,6 +1270,7 @@ private:
     }
     item(mjITEM_BUTTON, "Follow", selected_.empty() ? 0 : 1, nullptr, "", {Do::Follow, 0});
     item(mjITEM_BUTTON, "Delete", selected_.empty() ? 0 : 1, nullptr, "", {Do::Delete, 0});
+    item(mjITEM_BUTTON, "Copy", of_one ? 1 : 0, nullptr, "", {Do::Copy, 0});
     end();
 
     // The joints of the one chosen: a slider each, in degrees (metres for a sliding joint).
@@ -1087,6 +1360,25 @@ private:
       item(mjITEM_RADIO, "", 1, &sensor_rows_[i].row, (sensor_rows_[i].on ? "[x] " : "[  ] ") + rowLabel(endOf(link, mjMAXUINAME - 7 - what.size()) + what),
            {Do::Sensor, static_cast<int>(i)});
     }
+    end();
+
+    // What the picture shows besides the shapes, and from where.
+    begin(kView, "View");
+    item(mjITEM_CHECKINT, "Contacts", 1, &view_[kContacts], "", {Do::View, kContacts});
+    item(mjITEM_CHECKINT, "Forces", 1, &view_[kForces], "", {Do::View, kForces});
+    item(mjITEM_CHECKINT, "Mass centres", 1, &view_[kMassCentres], "", {Do::View, kMassCentres});
+    item(mjITEM_CHECKINT, "Inertia", 1, &view_[kInertia], "", {Do::View, kInertia});
+    item(mjITEM_CHECKINT, "Joints", 1, &view_[kJointAxes], "", {Do::View, kJointAxes});
+    item(mjITEM_CHECKINT, "Frames", 1, &view_[kFrames], "", {Do::View, kFrames});
+    item(mjITEM_CHECKINT, "Transparent", 1, &view_[kTransparent], "", {Do::View, kTransparent});
+    item(mjITEM_CHECKINT, "Wireframe", 1, &view_[kWireframe], "", {Do::View, kWireframe});
+    item(mjITEM_CHECKINT, "Orthographic", 1, &view_[kOrthographic], "", {Do::View, kOrthographic});
+    item(mjITEM_BUTTON, "Top", 1, nullptr, "", {Do::Look, 0});
+    item(mjITEM_BUTTON, "Front", 1, nullptr, "", {Do::Look, 1});
+    item(mjITEM_BUTTON, "Side", 1, nullptr, "", {Do::Look, 2});
+    item(mjITEM_BUTTON, "Free", 1, nullptr, "", {Do::Look, 5});
+    item(mjITEM_BUTTON, "Camera <", 1, nullptr, "", {Do::Look, 3});
+    item(mjITEM_BUTTON, "Camera >", 1, nullptr, "", {Do::Look, 4});
     end();
 
     // What of the simulation can be changed while it runs (the node's parameters), and of the window.
@@ -1341,12 +1633,21 @@ private:
         }
         break;
       }
-      case Do::Delete:
-        if (!selected_.empty())
+      case Do::Delete: deleteChosen(); break;
+      case Do::Copy: copyChosen(); break;
+      case Do::View: viewChanged(); break;
+      case Do::Look:
+        if (action.index < 3)
         {
-          auto request    = std::make_shared<DeleteEntity::Request>();
-          request->entity = selected_;
-          call(delete_client_, request, "delete " + selected_, [](const DeleteEntity::Response &r) { return r.result; });
+          look(action.index);
+        }
+        else if (action.index == 5)
+        {
+          free();
+        }
+        else
+        {
+          nextCamera(action.index == 3 ? -1 : 1);
         }
         break;
       case Do::Joint:
@@ -1372,6 +1673,45 @@ private:
         break;
       default: break;
     }
+  }
+
+  void deleteChosen()
+  {
+    if (!selected_.empty())
+    {
+      auto request    = std::make_shared<DeleteEntity::Request>();
+      request->entity = selected_;
+      call(delete_client_, request, "delete " + selected_, [](const DeleteEntity::Response &r) { return r.result; });
+    }
+  }
+
+  // One more of the object chosen (one placed from the panel), a metre along x from it.
+  void copyChosen()
+  {
+    const auto placed = placed_.find(selected_);
+    if (placed == placed_.end() || !placed->second.seen)
+    {
+      notice("what was placed from the panel can be copied: choose one");
+      return;
+    }
+    PlacedObject object = placed->second.object;
+    object.xyz[0] += 1.0;
+    const std::string name = placedName(object.kind);
+    placed_[name]          = {object, false};
+    spawnPlaced(name, object);
+  }
+
+  // The checks of the View section, as the picture is drawn.
+  void viewChanged()
+  {
+    option_.flags[mjVIS_CONTACTPOINT] = view_[kContacts] ? 1 : 0;
+    option_.flags[mjVIS_CONTACTFORCE] = view_[kForces] ? 1 : 0;
+    option_.flags[mjVIS_COM]          = view_[kMassCentres] ? 1 : 0;
+    option_.flags[mjVIS_INERTIA]      = view_[kInertia] ? 1 : 0;
+    option_.flags[mjVIS_JOINT]        = view_[kJointAxes] ? 1 : 0;
+    option_.flags[mjVIS_TRANSPARENT]  = view_[kTransparent] ? 1 : 0;
+    option_.frame                     = view_[kFrames] ? mjFRAME_BODY : mjFRAME_NONE;
+    camera_.orthographic              = view_[kOrthographic] ? 1 : 0;
   }
 
   // ---- objects placed from the panel ------------------------------------------------------------
@@ -2417,6 +2757,15 @@ private:
         }
         break;
       case GLFW_KEY_ESCAPE: free(); break;
+      case GLFW_KEY_LEFT_BRACKET: nextCamera(-1); break;
+      case GLFW_KEY_RIGHT_BRACKET: nextCamera(1); break;
+      case GLFW_KEY_DELETE: deleteChosen(); break;
+      case GLFW_KEY_D:
+        if (mods & GLFW_MOD_CONTROL)
+        {
+          copyChosen();
+        }
+        break;
       case GLFW_KEY_F: see_all_ = true; break;
       case GLFW_KEY_C:
         collision_shapes_ = !collision_shapes_;
@@ -2476,6 +2825,26 @@ private:
     {
       ui_state_.dragrect = ui_state_.dragbutton = 0;
     }
+    // With Ctrl a body is pulled at; with Shift an object placed from the panel is moved.
+    if (action == GLFW_PRESS && (mods & (GLFW_MOD_CONTROL | GLFW_MOD_SHIFT)) && button != GLFW_MOUSE_BUTTON_MIDDLE)
+    {
+      held_           = Held::Ask;
+      held_with_ctrl_ = (mods & GLFW_MOD_CONTROL) != 0;
+      held_button_    = button;
+      held_moves_.clear();
+      return;
+    }
+    if (action == GLFW_RELEASE && held_ != Held::None && button == held_button_)
+    {
+      let_go_ = true;
+      return;
+    }
+    // A click in the picture (the button let go where it went down) chooses what is there.
+    if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_RELEASE && std::hypot(cursor_x_ - press_x_, cursor_y_ - press_y_) < 3.0 &&
+        glfwGetTime() - last_press_ < 0.4)
+    {
+      pick_ = true;
+    }
 
     if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_PRESS)
     {
@@ -2506,6 +2875,11 @@ private:
     glfwGetWindowSize(window_, &window_width, &window_height);
     const double scale = 1.0 / std::max(1, window_height);
     const bool   shift = glfwGetKey(window_, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS || glfwGetKey(window_, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS;
+    if (held_ != Held::None)
+    {
+      held_moves_.push_back({dx * scale, dy * scale, shift});
+      return;
+    }
     if (glfwGetMouseButton(window_, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS)
     {
       moves_.push_back({mjMOUSE_ROTATE_V, dx * scale, dy * scale});
@@ -2579,6 +2953,31 @@ private:
   std::vector<Entity> entities_;  // by name
   std::string         followed_;  // the entity the camera follows, "" for none
   std::vector<Move>   moves_;
+  enum ViewCheck
+  {
+    kContacts = 0,
+    kForces,
+    kMassCentres,
+    kInertia,
+    kJointAxes,
+    kFrames,
+    kTransparent,
+    kWireframe,
+    kOrthographic,
+    kViewChecks,
+  };
+  int                   view_[kViewChecks]{};  // the checks of the View section
+  std::string           camera_name_;          // the robot's camera the view is through, "" for the window's own
+  mjvPerturb            pert_{};               // the pull of the mouse at a body (read by the simulation before a step)
+  mjvPerturb            object_pert_{};        // the same arithmetic, for an object moved along the ground
+  Held                  held_{Held::None};
+  bool                  held_with_ctrl_{false}, let_go_{false}, pick_{false}, object_moved_{false};
+  int                   held_button_{0};
+  std::vector<HeldMove> held_moves_;
+  std::string           moving_;               // the object that is moved
+  mjtNum                object_from_[3]{};     // where the drag began, and where the object was then
+  std::array<double, 3> object_at_{};
+  std::shared_ptr<std::atomic<bool>> move_pending_{std::make_shared<std::atomic<bool>>(false)};
   bool   select_{false}, see_all_{false}, hidden_stale_{false};
   bool   collision_shapes_{false}, grid_{true}, help_{false};
   double cursor_x_{0.0}, cursor_y_{0.0}, press_x_{0.0}, press_y_{0.0}, last_press_{-1.0}, opened_at_{0.0}, asked_at_{-1.0};
