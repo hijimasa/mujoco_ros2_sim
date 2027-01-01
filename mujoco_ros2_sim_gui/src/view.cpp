@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <filesystem>
 
 namespace mujoco_ros2_sim_gui
 {
@@ -206,7 +207,29 @@ std::string endOf(const std::string &text, size_t most)
 
 std::string placedKindName(PlacedKind kind)
 {
-  return kind == PlacedKind::Cube ? "Cube" : kind == PlacedKind::Sphere ? "Sphere" : "Cylinder";
+  switch (kind)
+  {
+    case PlacedKind::Cube: return "Cube";
+    case PlacedKind::Sphere: return "Sphere";
+    case PlacedKind::Cylinder: return "Cylinder";
+    case PlacedKind::DirectionalLight: return "DirectionalLight";
+    case PlacedKind::PointLight: return "PointLight";
+    case PlacedKind::SpotLight: return "SpotLight";
+    default: return "Mesh";
+  }
+}
+
+std::string sceneTypeName(PlacedKind kind)
+{
+  return kind == PlacedKind::DirectionalLight ? "Directional Light"
+         : kind == PlacedKind::PointLight     ? "Point Light"
+         : kind == PlacedKind::SpotLight      ? "Spot Light"
+                                              : placedKindName(kind);
+}
+
+bool isLight(PlacedKind kind)
+{
+  return kind == PlacedKind::DirectionalLight || kind == PlacedKind::PointLight || kind == PlacedKind::SpotLight;
 }
 
 PlacedObject tidied(PlacedObject object)
@@ -214,6 +237,14 @@ PlacedObject tidied(PlacedObject object)
   for (double &s : object.size)
   {
     s = std::max(1e-3, std::fabs(s));
+  }
+  for (double &c : object.rgb)
+  {
+    c = std::clamp(c, 0.0, 1.0);
+  }
+  if (isLight(object.kind) || object.kind == PlacedKind::Mesh)
+  {
+    object.size = {1.0, 1.0, 1.0};
   }
   if (object.kind == PlacedKind::Sphere)
   {
@@ -230,6 +261,23 @@ std::string placedUrdf(const std::string &name, const PlacedObject &given)
 {
   const PlacedObject object = tidied(given);
   char               shape[160];
+  if (object.kind == PlacedKind::Mesh)
+  {
+    return "";
+  }
+  if (isLight(object.kind))
+  {
+    std::snprintf(shape, sizeof shape, "<light type=\"%s\" rgb=\"%.4g %.4g %.4g\"/>",
+                  object.kind == PlacedKind::DirectionalLight ? "directional" : object.kind == PlacedKind::PointLight ? "point" : "spot",
+                  object.rgb[0], object.rgb[1], object.rgb[2]);
+    return "<?xml version=\"1.0\"?>\n<robot name=\"" + name + "\">\n"
+           "  <link name=\"world\"/>\n"
+           "  <link name=\"body\">\n    " + shape + "\n  </link>\n"
+           "  <joint name=\"fixed\" type=\"fixed\"><parent link=\"world\"/><child link=\"body\"/></joint>\n"
+           "</robot>\n";
+  }
+  char colour[96];
+  std::snprintf(colour, sizeof colour, "%.4g %.4g %.4g 1", object.rgb[0], object.rgb[1], object.rgb[2]);
   if (object.kind == PlacedKind::Cube)
   {
     std::snprintf(shape, sizeof shape, "<box size=\"%.6g %.6g %.6g\"/>", object.size[0], object.size[1], object.size[2]);
@@ -247,7 +295,7 @@ std::string placedUrdf(const std::string &name, const PlacedObject &given)
          "  <link name=\"world\"/>\n"
          "  <link name=\"body\">\n"
          "    <inertial><mass value=\"1\"/><inertia ixx=\"0.1\" iyy=\"0.1\" izz=\"0.1\" ixy=\"0\" ixz=\"0\" iyz=\"0\"/></inertial>\n"
-         "    <visual>" + geometry + "<material name=\"placed\"><color rgba=\"0.8 0.8 0.8 1\"/></material></visual>\n"
+         "    <visual>" + geometry + "<material name=\"placed\"><color rgba=\"" + colour + "\"/></material></visual>\n"
          "    <collision>" + geometry + "</collision>\n"
          "  </link>\n"
          "  <joint name=\"fixed\" type=\"fixed\"><parent link=\"world\"/><child link=\"body\"/></joint>\n"
@@ -328,16 +376,25 @@ std::string sceneJson(const std::vector<PlacedObject> &objects)
     const double about_x = std::asin(std::clamp(-2.0 * (y * z - w * x), -1.0, 1.0));
     const double about_y = std::atan2(2.0 * (x * z + w * y), 1.0 - 2.0 * (x * x + y * y));
     const double about_z = std::atan2(2.0 * (x * y + w * z), 1.0 - 2.0 * (x * x + z * z));
+    std::string mesh_path;  // as a JSON string
+    for (char c : object.mesh_path)
+    {
+      if (c == '"' || c == '\\')
+      {
+        mesh_path.push_back('\\');
+      }
+      mesh_path.push_back(c);
+    }
     char text[512];
     // A place (x, y, z) of ours is Unity's (-y, z, x); a scale along our (x, y, z) is Unity's (y, z, x).
     std::snprintf(text, sizeof text,
                   "%s\n    {\n      \"type\": \"%s\",\n      \"position\": [%.6g, %.6g, %.6g],\n"
                   "      \"rotationEuler\": [%.6g, %.6g, %.6g],\n      \"scale\": [%.6g, %.6g, %.6g],\n"
-                  "      \"meshPath\": \"\",\n      \"isActive\": true\n    }",
-                  i ? "," : "", placedKindName(object.kind).c_str(), 0.0 - object.xyz[1], object.xyz[2], object.xyz[0],
+                  "      \"color\": [%.4g, %.4g, %.4g, 1],\n      \"meshPath\": \"",
+                  i ? "," : "", sceneTypeName(object.kind).c_str(), 0.0 - object.xyz[1], object.xyz[2], object.xyz[0],
                   about_x / kRadians + 0.0, about_y / kRadians + 0.0, about_z / kRadians + 0.0,  // + 0.0: no "-0"
-                  object.size[1], object.size[2], object.size[0]);
-    json += text;
+                  object.size[1], object.size[2], object.size[0], object.rgb[0], object.rgb[1], object.rgb[2]);
+    json += text + mesh_path + "\",\n      \"isActive\": true\n    }";
   }
   json += objects.empty() ? "]\n}\n" : "\n  ]\n}\n";
   return json;
@@ -351,6 +408,33 @@ std::array<int, 2> previewSize(int width, int height, int most_width, int most_h
   }
   const double scale = std::min({1.0, static_cast<double>(most_width) / width, static_cast<double>(most_height) / height});
   return {std::max(1, static_cast<int>(width * scale)), std::max(1, static_cast<int>(height * scale))};
+}
+
+std::vector<std::string> meshFilesOf(const std::string &path)
+{
+  const auto is_mesh = [](const std::filesystem::path &file) {
+    std::string ext = file.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return ext == ".stl" || ext == ".obj";
+  };
+  std::vector<std::string> files;
+  std::error_code          failed;
+  if (std::filesystem::is_directory(path, failed))
+  {
+    for (std::filesystem::directory_iterator it(path, failed), end; !failed && it != end; it.increment(failed))
+    {
+      if (it->is_regular_file(failed) && is_mesh(it->path()))
+      {
+        files.push_back(it->path().string());
+      }
+    }
+    std::sort(files.begin(), files.end());
+  }
+  else if (std::filesystem::is_regular_file(path, failed) && is_mesh(path))
+  {
+    files.push_back(path);
+  }
+  return files;
 }
 
 std::vector<unsigned char> resized(const std::vector<unsigned char> &rgb, int width, int height, int to_width, int to_height)

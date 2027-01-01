@@ -229,6 +229,10 @@ V-HACD で凸の部品に分けてから渡す（Unity は V-HACD 2、こちら�
 Unity シミュレータの「センサ専用の形状」と磁気テープを MuJoCo で。URDF の `<collision_material>` に書く。
 Unity シミュレータ用に作ったテープのコースや雑草の URDF はそのままスポーンできる。
 
+- **`<light type="directional|point|spot" rgb="r g b" cutoff="度"/>`**（`<link>` の中）: そのリンクの位置にある光源。リンクの +x の向きに照らす
+  （`point` は全方向で、離れるほど弱い。`spot` は軸から `cutoff` 度までの円錐、既定 30）。`rgb` は 0〜1、既定は白。影は落とさない。
+  カメラの絵にも効く。ワールドに固定した 1 リンクの URDF にすれば、置ける照明になる（ウィンドウのパネルの Objects がそうしている）。
+  MuJoCo の描画が一度に使う光源は 8 個まで（ワールドファイルの光源と `<headlight>` を含む）。
 - **`<sensor_only/>`**（雑草など）: LiDAR には映り、何とも衝突しない。`value="false"` で打ち消せる。
 - **`<magnetic_tape polarity="track|marker"/>`**: センサ専用で、磁気ガイドセンサが読む。
 - **`<sensor type="magnetic_guide">`**: Unity のソルバ（UnitySensors `2547377` の `MagneticGuideSolver`・`MagneticGuideSensor`）を移したもの
@@ -293,7 +297,7 @@ Unity シミュレータ用に作ったテープのコースや雑草の URDF �
 | トピック | `/clock`、ロボットごとに joint_states（50 Hz）・ground_truth（`PoseStamped`、50 Hz）・LiDAR・IMU・GNSS・磁気ガイド・カメラ。指令は `JointState` を受ける |
 | サービス | `/spawn_entity` `/delete_entity` `/get_entities` `/get_entity_state` `/set_entity_state` `/apply_link_wrench` `/get_contact_events` `/set_simulation_state` `/get_simulation_state` `/reset_simulation` `/step_simulation` `/load_world` `/unload_world` `/spawn_entities` `/get_spawnables` `/get_entities_states` `/get_entity_info` `/set_entity_info` `/get_entity_bounds` `/get_named_poses` `/get_named_pose_bounds` `/get_simulator_features` `/get_current_world` `/get_available_worlds`（simulation_interfaces 2.1.0 の 22 個全部と、`simulation_extra_interfaces` の 2 個） |
 | アクション | `/simulate_steps` |
-| パラメータ | `world`（必須）`realtime_factor` `start_paused` `joint_states_rate` `ground_truth_rate` `clock_rate` `seed` `robot_collisions` `velocity_kv` `position_kp` `position_dampratio` `effort_scale` `mesh_decomposition` `mesh_decomposition_max_hulls` `mesh_decomposition_resolution` `mesh_decomposition_min_ratio` `mesh_shell_thickness` `mesh_friction` `mesh_hfield_cell` `mesh_hfield_min_triangles` `step_simulation_dt` `solver_iterations` `ground` `lights` `servo_joint_side_scale` `simulation_resources` `depth_ray_scale` `contact_sensor_window` `extensions`。拡張のパラメータはそれぞれの README |
+| パラメータ | `world`（必須）`realtime_factor` `start_paused` `joint_states_rate` `ground_truth_rate` `clock_rate` `seed` `robot_collisions` `velocity_kv` `position_kp` `position_dampratio` `effort_scale` `mesh_decomposition` `mesh_decomposition_max_hulls` `mesh_decomposition_resolution` `mesh_decomposition_min_ratio` `mesh_shell_thickness` `mesh_friction` `mesh_hfield_cell` `mesh_hfield_min_triangles` `step_simulation_dt` `physics_rate` `solver_iterations` `ground` `lights` `servo_joint_side_scale` `simulation_resources` `depth_ray_scale` `contact_sensor_window` `extensions`。拡張のパラメータはそれぞれの README |
 
 - **動作中に変えられるパラメータ**（`ros2 param set /mujoco_sim <名前> <値>`。ウィンドウのパネルの Settings も同じものを設定する）:
   | パラメータ | 既定 | |
@@ -302,7 +306,10 @@ Unity シミュレータ用に作ったテープのコースや雑草の URDF �
   | `solver_iterations` | 0 | ソルバの反復の上限。0 はワールドファイルの値（`<option iterations>`、MuJoCo の既定は 100）。0〜1000 |
   | `ground` | `true` | `false` でワールド自身の平面（床）を無くす: 物は載らず、光線は当たらず、カメラに写らない。`/load_world` で読んだ物とスポーンした物は残る |
   | `lights` | `true` | `false` でワールドの光源を消す（カメラの絵が暗くなる。`<headlight>` の全体を照らす光は残る） |
+  | `physics_rate` | 0 | 物理を 1 秒に何回進めるか（Hz）。0 はワールドファイルの `timestep`。それ以外は 10〜10000。変えるとモデルを組み直す（状態・時刻は保つ）。トピックの周期と実時間比は変わらない |
   - モデルを組み直しても（スポーン・削除）設定は保たれる。ほかのパラメータは起動時に読むだけ。
+  - `physics_rate` を下げる（刻みを粗くする）と、接触が硬いモデルでは発散しやすくなる。ロボットのモータ制御など、物理の刻みを前提にした
+    ものがあるときは、ワールドファイルの値のまま使う。
   - 床を無くしているあいだに落ちた物は、床を戻すと床の下から押し出されて飛ぶ。戻す前に `/reset_simulation`。
 
 ### カメラ（`<sensor type="camera">`）
@@ -464,7 +471,8 @@ Unity との違い:
   `file://` の URI か、文字列（`<` で始まれば SDF）。Unity と同じく、いたエンティティは全部消え、時刻は 0 に戻り、止まった状態になる。
   解釈は `include/mujoco_ros2_sim_core/scene.hpp`（Unity の `ObjectSpawner`・`SdfWorldImporter`・`WaypointMover` に合わせた）。
   - シーン JSON: `Cube`・`Sphere`・`Cylinder`・`Capsule`・`Plane`・`Mesh`（`.stl`・`.obj`。分け方は直接スポーンと同じ）。Unity 座標で書かれたものを
-    ROS 座標へ読み替える（位置 (x, y, z) → (z, −x, y)）。ライトは無視。`"isActive": true` の無い物は置かない（Unity の既定が false）。
+    ROS 座標へ読み替える（位置 (x, y, z) → (z, −x, y)）。`color`（r g b a）があれば、その色になる（メッシュは除く）。
+    `Directional Light`・`Point Light`・`Spot Light` は光源になる（色は `color`、無ければ白。向きは物の +x = Unity の前方。影は落とさない）。`"isActive": true` の無い物は置かない（Unity の既定が false）。
   - SDF: `<model>`（box・cylinder・sphere・plane・mesh。形状は `<visual>`、無ければ `<collision>`）、`<include>`（ワールドの隣・その `models/`・
     `GZ_SIM_RESOURCE_PATH`・`GAZEBO_MODEL_PATH` から探す。ネットワークからは取らない）、`<actor>`（`<trajectory>` で動く）。
   - **動く障害物**（JSON の `motion`、SDF の actor）は MuJoCo の mocap ボディ。経路どおりに動き、道にある物を押し、自分は押し返されない。

@@ -139,3 +139,20 @@ TEST(Commands, commandTimeout)
       convertUrdf(urdf(R"(<hardware><param name="command_timeout">-1</param></hardware>)" + joints), "r", Pose()).command_timeout,
       0.0);
 }
+
+// A <light> in a link is a light of the model, at the link and shining along its x.
+TEST(Lights, inALinkOfTheUrdf)
+{
+  const std::string lamp = R"(<?xml version="1.0"?><robot name="lamp"><link name="world"/>
+    <link name="body"><light type="spot" rgb="0 1 0" cutoff="20"/><light type="point"/></link>
+    <joint name="fixed" type="fixed"><parent link="world"/><child link="body"/></joint></robot>)";
+  const RobotModel model = convertUrdf(lamp, "lamp", Pose());
+  EXPECT_NE(model.bodies.find("<light name=\"lamp/body/light\" type=\"spot\" pos=\"0 0 0\" dir=\"1 0 0\" diffuse=\"0 1 0\""), std::string::npos)
+      << model.bodies;
+  EXPECT_NE(model.bodies.find("cutoff=\"20\""), std::string::npos);
+  EXPECT_NE(model.bodies.find("<light name=\"lamp/body/light1\""), std::string::npos);  // white, all round
+  EXPECT_NE(model.bodies.find("diffuse=\"1 1 1\""), std::string::npos);
+  EXPECT_NE(model.bodies.find("cutoff=\"180\""), std::string::npos);
+  EXPECT_NE(lightXml("sun", "directional", {1.0, 1.0, 0.5}).find("type=\"directional\""), std::string::npos);
+  EXPECT_THROW(lightXml("x", "laser", {1.0, 1.0, 1.0}), std::runtime_error);
+}

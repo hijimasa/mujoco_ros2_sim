@@ -1,6 +1,9 @@
 // What the window tells and how its camera is placed.
 #include <gtest/gtest.h>
 
+#include <filesystem>
+#include <fstream>
+
 #include <algorithm>
 #include <cmath>
 
@@ -262,4 +265,76 @@ TEST(Preview, aPictureMadeSmaller)
   EXPECT_EQ(small[0], 0);
   EXPECT_EQ(small[6], 255);
   EXPECT_TRUE(resized(picture, 4, 3, 2, 2).empty());  // fewer pixels than it says
+}
+
+// A light is a link with the simulator's <light>; a colour is the material's.
+TEST(Placed, lightsAndColours)
+{
+  PlacedObject light;
+  light.kind = PlacedKind::SpotLight;
+  light.rgb  = {1.0, 0.5, 2.0};  // out of range: kept within 0 to 1
+  light.size = {3.0, 3.0, 3.0};  // a light has no size
+  EXPECT_EQ(tidied(light).size[0], 1.0);
+  const std::string urdf = placedUrdf("SpotLight_0", light);
+  EXPECT_NE(urdf.find("<light type=\"spot\" rgb=\"1 0.5 1\"/>"), std::string::npos);
+  EXPECT_NE(urdf.find("<link name=\"world\"/>"), std::string::npos);
+  EXPECT_EQ(urdf.find("<geometry>"), std::string::npos);
+  EXPECT_EQ(placedKindName(PlacedKind::DirectionalLight), "DirectionalLight");
+  EXPECT_EQ(sceneTypeName(PlacedKind::DirectionalLight), "Directional Light");
+  EXPECT_EQ(sceneTypeName(PlacedKind::Cube), "Cube");
+  EXPECT_TRUE(isLight(PlacedKind::PointLight));
+  EXPECT_FALSE(isLight(PlacedKind::Mesh));
+
+  PlacedObject cube;
+  cube.rgb = {0.1, 0.2, 0.3};
+  EXPECT_NE(placedUrdf("Cube_0", cube).find("<color rgba=\"0.1 0.2 0.3 1\"/>"), std::string::npos);
+  PlacedObject mesh;
+  mesh.kind = PlacedKind::Mesh;
+  EXPECT_TRUE(placedUrdf("Mesh_0", mesh).empty());  // spawned from its file
+}
+
+// Lights, colours and meshes come back from the scene file as they were written.
+TEST(Placed, sceneFileOfLightsColoursAndMeshes)
+{
+  PlacedObject cube;
+  cube.rgb = {0.1, 0.2, 0.3};
+  PlacedObject light;
+  light.kind    = PlacedKind::PointLight;
+  light.xyz     = {1.0, 2.0, 3.0};
+  light.rgb     = {1.0, 0.9, 0.8};
+  PlacedObject mesh;
+  mesh.kind      = PlacedKind::Mesh;
+  mesh.mesh_path = "/tmp/a \"b\".stl";
+  mujoco_sim::scene::Scene scene;
+  std::string              error;
+  ASSERT_TRUE(mujoco_sim::scene::parseSceneJson(sceneJson({cube, light, mesh}), scene, error)) << error;
+  ASSERT_GE(scene.objects.size(), 2u);  // the mesh's file is not there: it may be left out
+  EXPECT_TRUE(scene.objects[0].coloured);
+  EXPECT_NEAR(scene.objects[0].rgba[2], 0.3, 1e-9);
+  EXPECT_EQ(scene.objects[1].shape, mujoco_sim::scene::Shape::Light);
+  EXPECT_EQ(scene.objects[1].light, "point");
+  EXPECT_EQ(scene.objects[1].name, "PointLight_1");
+  EXPECT_NEAR(scene.objects[1].pose.xyz[1], 2.0, 1e-9);
+  EXPECT_NEAR(scene.objects[1].rgba[1], 0.9, 1e-9);
+  EXPECT_NE(sceneJson({mesh}).find("\"meshPath\": \"/tmp/a \\\"b\\\".stl\""), std::string::npos);
+  EXPECT_NE(sceneJson({mesh}).find("\"type\": \"Mesh\""), std::string::npos);
+}
+
+TEST(Placed, meshesOfAFolder)
+{
+  const std::filesystem::path dir = std::filesystem::temp_directory_path() / "mujoco_sim_gui_meshes_test";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir / "deeper");
+  for (const char *name : {"b.STL", "a.obj", "notes.txt", "deeper/c.stl"})
+  {
+    std::ofstream(dir / name) << "x";
+  }
+  const std::vector<std::string> files = meshFilesOf(dir.string());
+  ASSERT_EQ(files.size(), 2u);  // not the text, not what is deeper
+  EXPECT_EQ(files[0], (dir / "a.obj").string());
+  EXPECT_EQ(files[1], (dir / "b.STL").string());
+  EXPECT_EQ(meshFilesOf((dir / "a.obj").string()).size(), 1u);
+  EXPECT_TRUE(meshFilesOf((dir / "notes.txt").string()).empty());
+  EXPECT_TRUE(meshFilesOf((dir / "none").string()).empty());
+  std::filesystem::remove_all(dir);
 }

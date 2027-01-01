@@ -568,12 +568,23 @@ bool parseSceneJson(const std::string &text, Scene &scene, std::string &error)
     }
     // A Unity scale (x, y, z) is along the object's ROS (y, z, x).
     const Vec scale{std::fabs(s[2]), std::fabs(s[0]), std::fabs(s[1])};
-    if (type == "Directional Light" || type == "Point Light" || type == "Spot Light")
+    std::vector<double> colour;
+    if (numbers(data.get("color"), 4, colour) || numbers(data.get("color"), 3, colour))
     {
-      ++count;  // no screen, no light
-      continue;
+      object.coloured = true;
+      std::copy(colour.begin(), colour.end(), object.rgba.begin());
     }
-    if (type == "Mesh" || type == "RosMesh")
+    const bool is_light = type == "Directional Light" || type == "Point Light" || type == "Spot Light";
+    if (is_light)
+    {
+      object.shape = Shape::Light;
+      object.light = type == "Directional Light" ? "directional" : type == "Point Light" ? "point" : "spot";
+      if (!object.coloured)
+      {
+        object.rgba = {1.0, 1.0, 1.0, 1.0};
+      }
+    }
+    else if (type == "Mesh" || type == "RosMesh")
     {
       const Json *path = data.get("meshPath");
       object.shape     = Shape::Mesh;
@@ -621,7 +632,10 @@ bool parseSceneJson(const std::string &text, Scene &scene, std::string &error)
       scene.messages.push_back("the object type '" + type + "' is not supported and was left out");
       continue;
     }
-    object.name = type + "_" + std::to_string(count++);
+    // The Unity simulator's names: "Cube_0", and a light's type without its blank ("PointLight_3").
+    std::string stem = type;
+    stem.erase(std::remove(stem.begin(), stem.end(), ' '), stem.end());
+    object.name = stem + "_" + std::to_string(count++);
     if (const Json *motion = data.get("motion"))
     {
       if (const Json *speed = motion->get("speed"))
@@ -862,6 +876,19 @@ SceneModel sceneToMjcf(const Scene &scene, const MeshOptions &mesh_options)
       }
       continue;
     }
+    const std::string body = "    <body name=\"" + name + "\" pos=\"" + number(pose.xyz[0]) + " " + number(pose.xyz[1]) + " " +
+                             number(pose.xyz[2]) + "\" quat=\"" + number(pose.quat[0]) + " " + number(pose.quat[1]) + " " +
+                             number(pose.quat[2]) + " " + number(pose.quat[3]) + "\"" + (motion.valid() ? " mocap=\"true\"" : "") + ">\n";
+    if (object.shape == Shape::Light)
+    {
+      out.model.bodies += body + "      " + lightXml(name + "/light", object.light, {object.rgba[0], object.rgba[1], object.rgba[2]}) +
+                          "\n    </body>\n";
+      if (motion.valid())
+      {
+        out.movers.push_back({name, motion});
+      }
+      continue;
+    }
     std::string shape;
     switch (object.shape)
     {
@@ -880,10 +907,10 @@ SceneModel sceneToMjcf(const Scene &scene, const MeshOptions &mesh_options)
         shape = "type=\"capsule\" size=\"" + number(object.size[0]) + " " + number(object.size[1]) + "\"";
         break;
     }
-    out.model.bodies += "    <body name=\"" + name + "\" pos=\"" + number(pose.xyz[0]) + " " + number(pose.xyz[1]) + " " +
-                        number(pose.xyz[2]) + "\" quat=\"" + number(pose.quat[0]) + " " + number(pose.quat[1]) + " " +
-                        number(pose.quat[2]) + " " + number(pose.quat[3]) + "\"" + (motion.valid() ? " mocap=\"true\"" : "") +
-                        ">\n      <geom " + shape + " pos=\"" + number(object.offset[0]) + " " + number(object.offset[1]) + " " +
+    const std::string colour = object.coloured ? " rgba=\"" + number(object.rgba[0]) + " " + number(object.rgba[1]) + " " +
+                                                     number(object.rgba[2]) + " " + number(object.rgba[3]) + "\""
+                                               : "";
+    out.model.bodies += body + "      <geom " + shape + colour + " pos=\"" + number(object.offset[0]) + " " + number(object.offset[1]) + " " +
                         number(object.offset[2]) + "\" friction=\"" + number(mesh_options.friction) +
                         " 0.005 0.0001\" contype=\"1\" conaffinity=\"1\"/>\n    </body>\n";
     if (motion.valid())

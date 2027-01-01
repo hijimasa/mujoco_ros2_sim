@@ -59,8 +59,8 @@ TEST(SceneJson, unityAxesAndShapes)
     {"type": "Cube", "position": [1, 2, 3], "rotationEuler": [0, 90, 0], "scale": [1, 2, 3], "isActive": true},
     {"type": "Sphere", "position": [0, 0, 0], "scale": [2, 2, 2], "isActive": true},
     {"type": "Cylinder", "scale": [0.4, 1.5, 0.4], "isActive": true},
-    {"type": "Point Light", "isActive": true},
-    {"type": "Capsule", "scale": [1, 1, 1], "isActive": true},
+    {"type": "Point Light", "position": [0, 3, 1], "color": [1, 0.5, 0.25, 1], "isActive": true},
+    {"type": "Capsule", "scale": [1, 1, 1], "color": [0.1, 0.2, 0.3, 1], "isActive": true},
     {"type": "Plane", "scale": [2, 1, 3], "isActive": true},
     {"type": "Cube", "isActive": false},
     {"type": "Cube"},
@@ -69,7 +69,7 @@ TEST(SceneJson, unityAxesAndShapes)
   Scene       scene;
   std::string error;
   ASSERT_TRUE(parseSceneJson(json, scene, error)) << error;
-  ASSERT_EQ(scene.objects.size(), 5u);
+  ASSERT_EQ(scene.objects.size(), 6u);
   const Object &box = scene.objects[0];
   EXPECT_NEAR(box.pose.xyz[0], 3.0, 1e-12);
   EXPECT_NEAR(box.pose.xyz[1], -1.0, 1e-12);
@@ -83,12 +83,28 @@ TEST(SceneJson, unityAxesAndShapes)
   EXPECT_EQ(scene.objects[2].shape, Shape::Cylinder);
   EXPECT_NEAR(scene.objects[2].size[0], 0.2, 1e-12);  // 1 across, 2 high
   EXPECT_NEAR(scene.objects[2].size[1], 1.5, 1e-12);
-  EXPECT_EQ(scene.objects[3].name, "Capsule_4");      // the light took number 3
-  EXPECT_NEAR(scene.objects[3].size[0], 0.5, 1e-12);
-  EXPECT_NEAR(scene.objects[3].size[1], 0.5, 1e-12);  // 2 high over all: 1 between the caps' centres
-  EXPECT_EQ(scene.objects[4].shape, Shape::Box);      // the plane, 10 by 10 in Unity
-  EXPECT_NEAR(scene.objects[4].size[0], 30.0, 1e-12);
-  EXPECT_NEAR(scene.objects[4].size[1], 20.0, 1e-12);
+  EXPECT_EQ(scene.objects[3].name, "PointLight_3");   // a light: its colour, and where it is
+  EXPECT_EQ(scene.objects[3].shape, Shape::Light);
+  EXPECT_EQ(scene.objects[3].light, "point");
+  EXPECT_NEAR(scene.objects[3].rgba[1], 0.5, 1e-12);
+  EXPECT_NEAR(scene.objects[3].pose.xyz[0], 1.0, 1e-12);
+  EXPECT_NEAR(scene.objects[3].pose.xyz[2], 3.0, 1e-12);
+  EXPECT_FALSE(scene.objects[0].coloured);
+  EXPECT_EQ(scene.objects[4].name, "Capsule_4");
+  EXPECT_TRUE(scene.objects[4].coloured);
+  EXPECT_NEAR(scene.objects[4].rgba[2], 0.3, 1e-12);
+  EXPECT_NEAR(scene.objects[4].size[0], 0.5, 1e-12);
+  EXPECT_NEAR(scene.objects[4].size[1], 0.5, 1e-12);  // 2 high over all: 1 between the caps' centres
+  EXPECT_EQ(scene.objects[5].shape, Shape::Box);      // the plane, 10 by 10 in Unity
+  EXPECT_NEAR(scene.objects[5].size[0], 30.0, 1e-12);
+  EXPECT_NEAR(scene.objects[5].size[1], 20.0, 1e-12);
+  // In the model: the light in a body of its own, and the colour on the capsule alone.
+  const SceneModel model = sceneToMjcf(scene, MeshOptions());
+  EXPECT_NE(model.model.bodies.find("<light name=\"@scene/PointLight_3/light\" type=\"spot\""), std::string::npos);
+  EXPECT_NE(model.model.bodies.find("diffuse=\"1 0.5 0.25\""), std::string::npos);
+  EXPECT_NE(model.model.bodies.find("cutoff=\"180\""), std::string::npos);  // all round
+  EXPECT_NE(model.model.bodies.find("type=\"capsule\" size=\"0.5 0.5\" rgba=\"0.1 0.2 0.3 1\""), std::string::npos);
+  EXPECT_EQ(model.model.bodies.find("type=\"box\" size=\"1.5 0.5 1\" rgba"), std::string::npos);
   EXPECT_TRUE(scene.unsupported_elements);  // the Quad
   EXPECT_TRUE(scene.missing_assets);        // the mesh
 }

@@ -25,6 +25,7 @@ enum class Shape
   Cylinder,   // size: radius, half length; along the object's z
   Capsule,    // size: radius, half length of the straight part; along the object's z
   Mesh,
+  Light,      // no shape: a light at the object's place, shining along its x ('light')
 };
 
 struct Waypoint
@@ -36,7 +37,10 @@ struct Waypoint
 
 struct Object
 {
-  std::string           name;  // "Cube_0", "Mesh_3", ...: the Unity simulator's names
+  std::string           name;  // "Cube_0", "Mesh_3", "PointLight_4", ...: the Unity simulator's names
+  std::string           light;  // of a Light: "directional", "point" or "spot"
+  bool                  coloured{false};  // the scene gives it a colour
+  std::array<double, 4> rgba{0.8, 0.8, 0.8, 1.0};  // of a box, a ball ... when coloured; a light's is always taken (white unless given)
   Shape                 shape{Shape::Box};
   Pose                  pose;  // of the object in the world
   std::array<double, 3> size{1.0, 1.0, 1.0};

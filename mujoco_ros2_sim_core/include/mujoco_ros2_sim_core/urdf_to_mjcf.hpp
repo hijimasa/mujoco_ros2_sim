@@ -24,6 +24,10 @@
 //   <visual>                what the cameras see (box, cylinder, sphere, .stl / .obj mesh, with
 //                           the <material>'s colour). It collides with nothing and no LiDAR
 //                           sees it. Left out with ConvertOptions::visuals = false.
+//   <light type= rgb= cutoff=>  in a <link>: a light at the link, shining along its x. type is
+//                           "directional", "point" (the default) or "spot" (cutoff: degrees from
+//                           the axis to the edge of the cone, 30 unless given); rgb is 0 to 1,
+//                           white unless given. See lightXml.
 //
 // A mesh file (.stl, .obj) given in place of a URDF is a fixed object: see convertMesh.
 #pragma once
@@ -199,5 +203,11 @@ std::string composeModel(const std::string &world_xml, const std::vector<RobotMo
 void setRootPose(RobotModel &model, const Pose &pose);
 
 Pose poseFromRpy(const std::array<double, 3> &xyz, const std::array<double, 3> &rpy);
+
+// A light as an element of a MuJoCo body: at the body's origin, shining along the body's +x.
+// 'kind' is "directional" (the same everywhere, as a sun), "point" (all around, weaker with
+// the distance) or "spot" (a cone, 'cutoff_deg' from its axis to its edge); anything else
+// throws std::runtime_error. It casts no shadow (see the world file on shadows).
+std::string lightXml(const std::string &name, const std::string &kind, const std::array<double, 3> &rgb, double cutoff_deg = 30.0);
 
 }  // namespace mujoco_sim

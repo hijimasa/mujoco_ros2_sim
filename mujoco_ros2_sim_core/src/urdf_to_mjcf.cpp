@@ -93,6 +93,33 @@ using urdf::originOf;
 using urdf::quatFromRpy;
 using urdf::vec3;
 
+std::string lightElement(const std::string &name, const std::string &kind, const std::array<double, 3> &rgb, double cutoff_deg)
+{
+  if (kind != "directional" && kind != "point" && kind != "spot")
+  {
+    throw std::runtime_error("a light is directional, point or spot, not '" + kind + "'");
+  }
+  // A point light is written as a spot that is open all round: MuJoCo's renderer leaves what
+  // type="point" lights dark (4.2).
+  char text[400];
+  std::snprintf(text, sizeof text,
+                "<light name=\"%s\" type=\"%s\" pos=\"0 0 0\" dir=\"1 0 0\" diffuse=\"%.4g %.4g %.4g\" specular=\"0.1 0.1 0.1\" "
+                "castshadow=\"false\"%s",
+                name.c_str(), kind == "point" ? "spot" : kind.c_str(), std::clamp(rgb[0], 0.0, 1.0), std::clamp(rgb[1], 0.0, 1.0), std::clamp(rgb[2], 0.0, 1.0),
+                kind == "point" ? " cutoff=\"180\" attenuation=\"1 0 0.02\"/>" : "");
+  std::string xml = text;
+  if (kind == "spot")
+  {
+    std::snprintf(text, sizeof text, " cutoff=\"%.4g\" exponent=\"5\"/>", std::clamp(cutoff_deg, 1.0, 90.0));
+    xml += text;
+  }
+  else if (kind == "directional")
+  {
+    xml += "/>";
+  }
+  return xml;
+}
+
 std::string poseAttributes(const Pose &pose)
 {
   return "pos=\"" + nums(pose.xyz) + "\" quat=\"" + nums(pose.quat) + "\"";
@@ -583,6 +610,23 @@ struct Converter
         bodies << indent << "  " << geom << "\n";
       }
     }
+    // Lights on the link (not of URDF itself): <light type="directional|point|spot"
+    // rgb="r g b" cutoff="degrees"/>, at the link's origin and shining along its +x.
+    int lights = 0;
+    for (const XMLElement *l = element->FirstChildElement("light"); l; l = l->NextSiblingElement("light"))
+    {
+      std::array<double, 3> rgb{1.0, 1.0, 1.0};
+      if (l->Attribute("rgb"))
+      {
+        std::istringstream text(l->Attribute("rgb"));
+        text >> rgb[0] >> rgb[1] >> rgb[2];
+      }
+      bodies << indent << "  "
+             << lightElement(scoped(robot, link + "/light" + (lights ? std::to_string(lights) : std::string())),
+                         l->Attribute("type") ? l->Attribute("type") : "point", rgb, l->DoubleAttribute("cutoff", 30.0))
+             << "\n";
+      ++lights;
+    }
     // What the extensions add to this link (a camera, a site for an IMU).
     const auto extra = options.link_children.find(link);
     if (extra != options.link_children.end())
@@ -932,6 +976,11 @@ std::string composeModel(const std::string &world_xml, const std::vector<RobotMo
   }
   xml.insert(end_at, tail);
   return xml;
+}
+
+std::string lightXml(const std::string &name, const std::string &kind, const std::array<double, 3> &rgb, double cutoff_deg)
+{
+  return lightElement(name, kind, rgb, cutoff_deg);
 }
 
 }  // namespace mujoco_sim

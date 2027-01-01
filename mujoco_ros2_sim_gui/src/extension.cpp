@@ -268,9 +268,12 @@ private:
     kSpawnPath = 0,
     kWorldPath,
     kScenePath,
-    kPosition,
+    kMeshPath,
+    kPosition,  // from here on: numbers
     kRotation,
     kSize,
+    kColour,
+    kPhysics,
     kWritten,
   };
   // Something a sensor of the entity chosen can show: its check box.
@@ -290,6 +293,7 @@ private:
     Write,
     Browse,
     Place,
+    PlaceMeshes,
     SaveScene,
     LoadScene,
     Setting,
@@ -589,8 +593,10 @@ private:
     }
     if (writing_)
     {
-      static const char *const what[kWritten] = {"File", "World", "Scene file", "Position x y z [m]", "Turn roll pitch yaw [deg]",
-                                                 "Size x y z (one number: all three)"};
+      static const char *const what[kWritten] = {"File", "World", "Scene file", "A mesh, or a folder of meshes", "Position x y z [m]",
+                                                 "Turn roll pitch yaw [deg]", "Size x y z (one number: all three)",
+                                                 "Colour r g b (0 to 1; one number: grey)",
+                                                 "Physics steps a second [Hz] (0: as the world file says)"};
       const std::string text = std::string(what[writing_what_]) + ": " + endOf(*writing_, 100) +
                                "_\nEnter: done   Esc: as it was   Ctrl+V: paste   Ctrl+U: empty";
       mjr_overlay(mjFONT_NORMAL, mjGRID_TOPLEFT, viewport, text.c_str(), nullptr, &context_);
@@ -946,9 +952,10 @@ private:
     item(mjITEM_BUTTON, "Browse", 1, nullptr, "", {Do::Browse, kWorldPath});
     end();
 
-    // Boxes, balls and cylinders to place: where, how turned and how large is written into the
-    // three rows - of the one chosen among the entities when it was placed from here, and of
-    // the next one otherwise. What was placed is saved as a scene file, and read from one.
+    // Boxes, balls, cylinders, lights and meshes to place: where, how turned, how large and of
+    // what colour is written into the four rows - of the one chosen among the entities when it
+    // was placed from here, and of the next one otherwise. What was placed is saved as a scene
+    // file, and read from one.
     const auto        placed = placed_.find(selected_);
     const bool        of_one = placed != placed_.end() && placed->second.seen;
     const PlacedObject &edited = of_one ? placed->second.object : next_;
@@ -956,10 +963,18 @@ private:
     item(mjITEM_BUTTON, "Cube", 1, nullptr, "", {Do::Place, static_cast<int>(PlacedKind::Cube)});
     item(mjITEM_BUTTON, "Sphere", 1, nullptr, "", {Do::Place, static_cast<int>(PlacedKind::Sphere)});
     item(mjITEM_BUTTON, "Cylinder", 1, nullptr, "", {Do::Place, static_cast<int>(PlacedKind::Cylinder)});
+    item(mjITEM_BUTTON, "Sun light", 1, nullptr, "", {Do::Place, static_cast<int>(PlacedKind::DirectionalLight)});
+    item(mjITEM_BUTTON, "Point light", 1, nullptr, "", {Do::Place, static_cast<int>(PlacedKind::PointLight)});
+    item(mjITEM_BUTTON, "Spot light", 1, nullptr, "", {Do::Place, static_cast<int>(PlacedKind::SpotLight)});
     item(mjITEM_STATIC, of_one ? rowLabel("of " + endOf(selected_, 30) + ":") : "of the next one placed:", 1, nullptr, " ", {});
     item(mjITEM_RADIO, "", 1, &not_chosen_[kPosition], rowLabel("at    " + threeText(edited.xyz) + " m"), {Do::Write, kPosition});
     item(mjITEM_RADIO, "", 1, &not_chosen_[kRotation], rowLabel("turn  " + threeText(edited.rpy_deg) + " deg"), {Do::Write, kRotation});
     item(mjITEM_RADIO, "", 1, &not_chosen_[kSize], rowLabel("size  " + threeText(edited.size)), {Do::Write, kSize});
+    item(mjITEM_RADIO, "", 1, &not_chosen_[kColour], rowLabel("colour " + threeText(edited.rgb)), {Do::Write, kColour});
+    item(mjITEM_RADIO, "", 1, &not_chosen_[kMeshPath], mesh_path_.empty() ? "press to type a mesh or a folder" : rowLabel(endOf(mesh_path_, 36)),
+         {Do::Write, kMeshPath});
+    item(mjITEM_BUTTON, "Meshes", 1, nullptr, "", {Do::PlaceMeshes, 0});
+    item(mjITEM_BUTTON, "Browse", 1, nullptr, "", {Do::Browse, kMeshPath});
     item(mjITEM_RADIO, "", 1, &not_chosen_[kScenePath], scene_path_.empty() ? "press to type a scene file" : rowLabel(scene_path_),
          {Do::Write, kScenePath});
     item(mjITEM_BUTTON, "Save", 1, nullptr, "", {Do::SaveScene, 0});
@@ -1077,7 +1092,7 @@ private:
     // What of the simulation can be changed while it runs (the node's parameters), and of the window.
     grid_on_ = grid_ ? 1 : 0;
     char step[48];
-    std::snprintf(step, sizeof step, "step %.4g ms (%.0f Hz)", model_->opt.timestep * 1e3, 1.0 / model_->opt.timestep);
+    std::snprintf(step, sizeof step, "physics %.0f Hz (%.4g ms)", 1.0 / model_->opt.timestep, model_->opt.timestep * 1e3);
     begin(kSettings, "Settings");
     item(mjITEM_SLIDERNUM, "speed x", 1, &speed_, "0.1 10", {Do::Setting, 0});
     item(mjITEM_SLIDERINT, "solver iter.", 1, &iterations_, "0 200", {Do::Setting, 1});
@@ -1085,7 +1100,7 @@ private:
     item(mjITEM_CHECKINT, "Floor", 1, &floor_on_, "", {Do::Setting, 2});
     item(mjITEM_CHECKINT, "Lights", 1, &lights_on_, "", {Do::Setting, 3});
     item(mjITEM_CHECKINT, "Grid", 1, &grid_on_, "", {Do::Setting, 4});
-    item(mjITEM_STATIC, step, 1, nullptr, " ", {});
+    item(mjITEM_RADIO, "", 1, &not_chosen_[kPhysics], step, {Do::Write, kPhysics});
     end();
 
     mjui_resize(&ui_, &context_);
@@ -1175,6 +1190,10 @@ private:
     {
       *writing_ = before_;
     }
+    else if (writing_what_ == kPhysics)
+    {
+      takeRate();
+    }
     else if (writing_what_ >= kPosition)
     {
       takeNumbers();
@@ -1259,22 +1278,33 @@ private:
       case Do::Reset: reset(); break;
       case Do::Write:
         writing_what_ = action.index;
-        if (action.index >= kPosition)
+        if (action.index == kPhysics)
+        {
+          char rate[32];
+          std::snprintf(rate, sizeof rate, "%.6g", physics_rate_);
+          numbers_ = rate;
+          writing_ = &numbers_;
+        }
+        else if (action.index >= kPosition)
         {
           const auto          placed = placed_.find(selected_);
           const PlacedObject &edited = placed != placed_.end() && placed->second.seen ? placed->second.object : next_;
-          numbers_ = threeText(action.index == kPosition ? edited.xyz : action.index == kRotation ? edited.rpy_deg : edited.size);
+          numbers_ = threeText(action.index == kPosition   ? edited.xyz
+                               : action.index == kRotation ? edited.rpy_deg
+                               : action.index == kSize     ? edited.size
+                                                           : edited.rgb);
           writing_ = &numbers_;
         }
         else
         {
-          writing_ = action.index == kSpawnPath ? &spawn_path_ : action.index == kWorldPath ? &world_path_ : &scene_path_;
+          writing_ = pathWritten(action.index);
         }
         before_      = *writing_;
         panel_stale_ = true;  // the row is not left lit
         break;
       case Do::Browse: browse(action.index); break;
       case Do::Place: place(static_cast<PlacedKind>(action.index)); break;
+      case Do::PlaceMeshes: placeMeshes(mesh_path_); break;
       case Do::SaveScene: saveScene(); break;
       case Do::LoadScene: loadScene(); break;
       case Do::Setting: setting(action.index); break;
@@ -1350,7 +1380,14 @@ private:
   {
     auto request                              = std::make_shared<SpawnEntity::Request>();
     request->name                             = name;
-    request->entity_resource.resource_string = placedUrdf(name, object);
+    if (object.kind == PlacedKind::Mesh)
+    {
+      request->entity_resource.uri = object.mesh_path;  // a mesh file is a fixed object to the simulator
+    }
+    else
+    {
+      request->entity_resource.resource_string = placedUrdf(name, object);
+    }
     setPose(request->initial_pose.pose, object);
     call(spawn_client_, request, "place " + name, [](const SpawnEntity::Response &r) { return r.result; });
   }
@@ -1391,6 +1428,59 @@ private:
     spawnPlaced(name, object);
   }
 
+  // The meshes of a file or a folder, all where the rows say the next object goes (the Unity
+  // simulator's "load a folder of meshes").
+  void placeMeshes(const std::string &given)
+  {
+    const std::string              path  = pathOf(given);
+    const std::vector<std::string> files = meshFilesOf(path);
+    if (files.empty())
+    {
+      notice(path.empty() ? "no mesh or folder given" : "no .stl or .obj: " + endOf(path, 60));
+      return;
+    }
+    for (const std::string &file : files)
+    {
+      PlacedObject object = next_;
+      object.kind         = PlacedKind::Mesh;
+      object.mesh_path    = file;
+      object              = tidied(object);
+      const std::string name = placedName(object.kind);
+      placed_[name]          = {object, false};
+      spawnPlaced(name, object);
+    }
+    notice("placed " + std::to_string(files.size()) + (files.size() == 1 ? " mesh of " : " meshes of ") + endOf(path, 50));
+  }
+
+  // The rate of the physics was written: the node's parameter is set (the model is compiled again).
+  void takeRate()
+  {
+    char        *end  = nullptr;
+    const double rate = std::strtod(numbers_.c_str(), &end);
+    if (end == numbers_.c_str())
+    {
+      notice("a number is wanted: the steps a second, or 0 for what the world file says");
+      return;
+    }
+    try
+    {
+      const auto result = node_->set_parameter(rclcpp::Parameter("physics_rate", rate));
+      if (!result.successful)
+      {
+        notice("the rate was not taken: " + result.reason);
+      }
+    }
+    catch (const std::exception &e)
+    {
+      notice(std::string("the rate was not taken: ") + e.what());
+    }
+  }
+
+  std::string *pathWritten(int which)
+  {
+    return which == kSpawnPath ? &spawn_path_ : which == kWorldPath ? &world_path_ : which == kScenePath ? &scene_path_ : &mesh_path_;
+  }
+
   // Three numbers were written into one of the rows.
   void takeNumbers()
   {
@@ -1403,16 +1493,23 @@ private:
     const auto    placed = placed_.find(selected_);
     const bool    of_one = placed != placed_.end() && placed->second.seen;
     PlacedObject &object = of_one ? placed->second.object : next_;
-    (writing_what_ == kPosition ? object.xyz : writing_what_ == kRotation ? object.rpy_deg : object.size) = numbers;
+    const bool shaped = !isLight(object.kind) && object.kind != PlacedKind::Mesh;
+    if (of_one && ((writing_what_ == kSize && !shaped) || (writing_what_ == kColour && object.kind == PlacedKind::Mesh)))
+    {
+      notice(writing_what_ == kSize ? "a light or a mesh has no size to set" : "a mesh keeps the colour of its file");
+      return;
+    }
+    (writing_what_ == kPosition ? object.xyz : writing_what_ == kRotation ? object.rpy_deg : writing_what_ == kSize ? object.size : object.rgb) =
+        numbers;
     object = tidied(object);
     if (!of_one)
     {
       return;
     }
     const std::string name = placed->first;
-    if (writing_what_ == kSize)
+    if (writing_what_ == kSize || writing_what_ == kColour)
     {
-      // Another size is another shape: the object is taken away and put back.
+      // Another size or colour is another shape: the object is taken away and put back.
       placed->second.seen = false;
       auto request        = std::make_shared<DeleteEntity::Request>();
       request->entity     = name;
@@ -1455,8 +1552,9 @@ private:
     notice(file ? "saved " + std::to_string(objects.size()) + " objects to " + endOf(path, 60) : "could not write " + endOf(path, 60));
   }
 
-  // The boxes, balls and cylinders of a scene file, placed beside what is there (the Unity
-  // simulator's Load). What else the file has - meshes, objects that move - is the World's to load.
+  // The boxes, balls, cylinders, lights and meshes of a scene file, placed beside what is there
+  // (the Unity simulator's Load). What else the file has - objects that move, meshes that are
+  // scaled or in the ROS axes - is the World's to load.
   void loadScene()
   {
     const std::string path = pathOf(scene_path_);
@@ -1475,14 +1573,26 @@ private:
     {
       using mujoco_sim::scene::Shape;
       const bool at_its_middle = object.offset[0] == 0.0 && object.offset[1] == 0.0 && object.offset[2] == 0.0;
-      if (!object.waypoints.empty() || !at_its_middle ||
-          (object.shape != Shape::Box && object.shape != Shape::Ellipsoid && object.shape != Shape::Cylinder))
+      const bool plain_mesh    = object.shape == Shape::Mesh && object.mesh_y_up && !object.mesh_path.empty() &&
+                                 object.mesh_scale == std::array<double, 3>{1.0, 1.0, 1.0};
+      if (!object.waypoints.empty() || !at_its_middle || object.shape == Shape::Capsule || (object.shape == Shape::Mesh && !plain_mesh))
       {
         ++left;
         continue;
       }
       PlacedObject made;
-      made.kind    = object.shape == Shape::Box ? PlacedKind::Cube : object.shape == Shape::Ellipsoid ? PlacedKind::Sphere : PlacedKind::Cylinder;
+      made.kind = object.shape == Shape::Box         ? PlacedKind::Cube
+                  : object.shape == Shape::Ellipsoid ? PlacedKind::Sphere
+                  : object.shape == Shape::Cylinder  ? PlacedKind::Cylinder
+                  : object.shape == Shape::Mesh      ? PlacedKind::Mesh
+                  : object.light == "directional"    ? PlacedKind::DirectionalLight
+                  : object.light == "spot"           ? PlacedKind::SpotLight
+                                                     : PlacedKind::PointLight;
+      made.mesh_path = object.mesh_path;
+      if (object.coloured || object.shape == Shape::Light)
+      {
+        made.rgb = {object.rgba[0], object.rgba[1], object.rgba[2]};
+      }
       made.xyz     = object.pose.xyz;
       made.rpy_deg = rpyOfQuat(object.pose.quat);
       made.size    = object.shape == Shape::Box         ? object.size
@@ -1495,7 +1605,7 @@ private:
       ++taken;
     }
     notice("placed " + std::to_string(taken) + " objects of " + endOf(path, 40) +
-           (left ? "; " + std::to_string(left) + " left out (meshes, moving ones: World > Load takes those)" : ""));
+           (left ? "; " + std::to_string(left) + " left out (moving ones, scaled meshes: World > Load takes those)" : ""));
   }
 
   // ---- settings ------------------------------------------------------------------------------
@@ -1510,6 +1620,7 @@ private:
       iterations_ = static_cast<int>(node_->get_parameter("solver_iterations").as_int());
       floor_on_   = node_->get_parameter("ground").as_bool() ? 1 : 0;
       lights_on_  = node_->get_parameter("lights").as_bool() ? 1 : 0;
+      physics_rate_ = node_->get_parameter("physics_rate").as_double();
     }
     catch (const std::exception &)
     {
@@ -1586,8 +1697,8 @@ private:
     return false;
   }
 
-  // The desktop's file dialog (zenity or kdialog, whichever is there) for one of the three
-  // paths; it runs beside the window, and what it gives is taken when it is done.
+  // The desktop's file dialog (zenity or kdialog, whichever is there) for one of the paths
+  // (for the meshes: a folder); it runs beside the window, and what it gives is taken when it is done.
   void browse(int which)
   {
     if (chosen_file_)
@@ -1596,15 +1707,20 @@ private:
       return;
     }
     const bool        save = which == kScenePath;
-    const std::string title = which == kSpawnPath ? "A URDF or a mesh to spawn" : which == kWorldPath ? "A world to load" : "A scene file";
+    const bool        folder = which == kMeshPath;
+    const std::string title  = which == kSpawnPath   ? "A URDF or a mesh to spawn"
+                               : which == kWorldPath ? "A world to load"
+                               : which == kScenePath ? "A scene file"
+                                                     : "A folder of meshes";
     std::string       command;
     if (onPath("zenity"))
     {
-      command = "zenity --file-selection --title='" + title + "'" + (save ? " --save" : "") + " 2>/dev/null";
+      command = "zenity --file-selection --title='" + title + "'" + (save ? " --save" : "") + (folder ? " --directory" : "") + " 2>/dev/null";
     }
     else if (onPath("kdialog"))
     {
-      command = std::string("kdialog --title '") + title + "' " + (save ? "--getsavefilename" : "--getopenfilename") + " . 2>/dev/null";
+      command = std::string("kdialog --title '") + title + "' " + (save ? "--getsavefilename" : folder ? "--getexistingdirectory" : "--getopenfilename") +
+                " . 2>/dev/null";
     }
     else
     {
@@ -1652,7 +1768,7 @@ private:
     chosen_file_.reset();
     if (!path.empty())
     {
-      (chosen_which_ == kSpawnPath ? spawn_path_ : chosen_which_ == kWorldPath ? world_path_ : scene_path_) = path;
+      *pathWritten(chosen_which_) = path;
       panel_stale_ = true;
     }
   }
@@ -1752,6 +1868,14 @@ private:
   // A file given to the window: spawned or loaded, by what it is.
   void give(const std::string &given)
   {
+    std::error_code failed;
+    if (std::filesystem::is_directory(pathOf(given), failed))
+    {
+      mesh_path_   = pathOf(given);
+      panel_stale_ = true;
+      placeMeshes(mesh_path_);
+      return;
+    }
     switch (fileKind(given))
     {
       case FileKind::Entity: spawn(given); break;
@@ -2469,7 +2593,8 @@ private:
   mjUI      ui_;
   mjuiState ui_state_;
   bool      panel_{false};
-  std::string  spawn_path_, world_path_, scene_path_;  // the files written into the panel
+  std::string  spawn_path_, world_path_, scene_path_, mesh_path_;  // the files written into the panel
+  double       physics_rate_{0.0};  // the node's physics_rate (0: the world file's step)
   std::string  numbers_;                  // an object's place, turn or size while it is written
   std::string *writing_{nullptr};         // the one of them that is being written, with the keys
   int          writing_what_{kSpawnPath}; // which (Written)
@@ -2486,7 +2611,7 @@ private:
   int    counted_{0}, frames_per_second_{0};
   std::string                        selected_;  // the entity chosen in the panel, "" for none
   std::vector<int>                   chosen_;    // the rows of the entities: 0 for the one chosen, -1 for the others
-  int                                not_chosen_[kWritten]{-1, -1, -1, -1, -1, -1};  // the rows that are written into, never lit
+  int                                not_chosen_[kWritten]{-1, -1, -1, -1, -1, -1, -1, -1, -1};  // the rows that are written into, never lit
   std::vector<JointRow>              joint_rows_;
   std::vector<SensorRow>             sensor_rows_;
   std::vector<Action>                actions_[kSections];  // what each item of a section does

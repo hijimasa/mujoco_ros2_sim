@@ -292,6 +292,11 @@ public:
     }
     step_request_dt_      = declare_parameter<double>("step_simulation_dt", step_request_dt_);
     solver_iterations_    = static_cast<int>(declare_parameter<int>("solver_iterations", 0));
+    physics_rate_         = declare_parameter<double>("physics_rate", 0.0);
+    if (physics_rate_ != 0.0 && (physics_rate_ < 10.0 || physics_rate_ > 10000.0))
+    {
+      throw std::runtime_error("physics_rate is 0 (as the world file says) or 10 to 10000 [Hz]");
+    }
     ground_               = declare_parameter<bool>("ground", true);
     lights_               = declare_parameter<bool>("lights", true);
     playing_              = !declare_parameter<bool>("start_paused", false);
@@ -335,6 +340,27 @@ public:
       for (const auto &p : parameters)
       {
         const std::string &name = p.get_name();
+        if (name == "physics_rate")
+        {
+          // Everything that counts steps (the rates of the sensors and of the topics) counts anew:
+          // the model is put together again, as when a robot comes.
+          if (p.get_type() != rclcpp::ParameterType::PARAMETER_DOUBLE ||
+              (p.as_double() != 0.0 && (p.as_double() < 10.0 || p.as_double() > 10000.0)))
+          {
+            result.successful = false;
+            result.reason     = "physics_rate is 0 (as the world file says) or 10 to 10000 [Hz]";
+            return result;
+          }
+          std::lock_guard<std::mutex> lock(mutex_);
+          const double                before = physics_rate_;
+          physics_rate_                      = p.as_double();
+          if (model_ && physics_rate_ != before)
+          {
+            rebuild();
+            RCLCPP_INFO(get_logger(), "the physics now steps %.4g ms (%.0f Hz)", model_->opt.timestep * 1e3, 1.0 / model_->opt.timestep);
+          }
+          continue;
+        }
         if (name != "realtime_factor" && name != "solver_iterations" && name != "ground" && name != "lights")
         {
           continue;
@@ -541,6 +567,10 @@ private:
     model_ = model;
     data_  = data;
     compiled_iterations_ = model_->opt.iterations;
+    if (physics_rate_ > 0.0)
+    {
+      model_->opt.timestep = 1.0 / physics_rate_;
+    }
     floor_as_compiled_.clear();
     lights_as_compiled_.clear();
     applySettings();
@@ -2583,6 +2613,7 @@ private:
   // Settings that can be changed while the node runs (applySettings), and what the model
   // had where they reach into it.
   int            solver_iterations_{0}, compiled_iterations_{100};
+  double         physics_rate_{0.0};  // [Hz]; 0: the world file's timestep
   bool           ground_{true}, lights_{true};
   struct FloorAsCompiled
   {

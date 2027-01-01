@@ -96,16 +96,21 @@ std::string endOf(const std::string &text, size_t most);
 
 // ---- objects placed from the panel -----------------------------------------------------------
 
-// A box, a ball or a cylinder placed from the panel, as the Unity simulator's GUI places them:
-// its middle at xyz in the world [m], turned by roll, pitch and yaw [degrees], and a size that
-// is Unity's scale along the object's x, y and z: a Cube's edges [m]; a Sphere 'size' across
-// (one number: the three are kept the same); a Cylinder 'size x' across and twice 'size z'
-// high, along its z (x and y are kept the same).
+// A box, a ball, a cylinder, a light or a mesh placed from the panel, as the Unity simulator's
+// GUI places them: its middle at xyz in the world [m], turned by roll, pitch and yaw
+// [degrees], and a size that is Unity's scale along the object's x, y and z: a Cube's edges
+// [m]; a Sphere 'size' across (one number: the three are kept the same); a Cylinder 'size x'
+// across and twice 'size z' high, along its z (x and y are kept the same). A light shines
+// along its x and has no size; a mesh is as large as its file says.
 enum class PlacedKind
 {
   Cube,
   Sphere,
   Cylinder,
+  DirectionalLight,
+  PointLight,
+  SpotLight,
+  Mesh,
 };
 struct PlacedObject
 {
@@ -113,13 +118,21 @@ struct PlacedObject
   std::array<double, 3> xyz{0.0, 0.0, 0.5};
   std::array<double, 3> rpy_deg{0.0, 0.0, 0.0};
   std::array<double, 3> size{1.0, 1.0, 1.0};
+  std::array<double, 3> rgb{0.8, 0.8, 0.8};  // its colour, or the light it gives (0 to 1)
+  std::string           mesh_path;           // of a Mesh: its file
 };
-// "Cube", "Sphere", "Cylinder": the first part of the object's name, and its type in a scene file.
+// "Cube", "Sphere", "Cylinder", "DirectionalLight", "PointLight", "SpotLight", "Mesh": the
+// first part of the object's name.
 std::string placedKindName(PlacedKind kind);
+// Its type in a scene file: the same, but "Directional Light", "Point Light", "Spot Light".
+std::string sceneTypeName(PlacedKind kind);
+bool        isLight(PlacedKind kind);
 // The object with a size it can have: nothing smaller than a millimetre, a Sphere's three
 // the same (the first), a Cylinder's x and y the same (the first).
 PlacedObject tidied(PlacedObject object);
-// The object as a URDF fixed to the world (the root link is "world"): where it is spawned it stays.
+// The object as a URDF fixed to the world (the root link is "world"): where it is spawned it
+// stays. A light is a link with a <light> (the simulator's own element). Empty for a Mesh,
+// which is spawned from its file.
 std::string placedUrdf(const std::string &name, const PlacedObject &object);
 // Roll, pitch, yaw [degrees] as a quaternion (w, x, y, z), and back.
 std::array<double, 4> quatOfRpy(const std::array<double, 3> &rpy_deg);
@@ -138,6 +151,11 @@ std::string sceneJson(const std::vector<PlacedObject> &objects);
 // without growing, its proportions kept.
 std::array<int, 2> previewSize(int width, int height, int most_width, int most_height);
 // The picture (rgb, the top row first) at another size and the bottom row first, as it is drawn.
+// The meshes of a path, as the Unity simulator's GUI takes a folder of them: every .stl and
+// .obj right in the directory, in the order of their names; or the one file when it is one.
+// Empty when there is none.
+std::vector<std::string> meshFilesOf(const std::string &path);
+
 std::vector<unsigned char> resized(const std::vector<unsigned char> &rgb, int width, int height, int to_width, int to_height);
 
 }  // namespace mujoco_ros2_sim_gui
